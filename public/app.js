@@ -669,7 +669,7 @@
       left.innerHTML = `<span class="h-title">Partie ${n}</span><span class="h-sub">v${g.meta.cloneSteps ?? '?'}-klon · ${g.meta.plies ?? 0} Züge</span>`;
       const res = document.createElement('span');
       res.className = 'h-result';
-      res.textContent = g.result || 'läuft';
+      res.textContent = g.result || (g.reason === 'abgebrochen' ? 'abgebrochen' : 'läuft');
       b.append(left, res);
       b.addEventListener('click', () => openGameModal(g.id));
       el.appendChild(b);

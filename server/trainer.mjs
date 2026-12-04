@@ -55,6 +55,16 @@ function valueFromCp(cp) {
   return clamp(Math.tanh(cp / 600), -1, 1);
 }
 
+/**
+ * Elo-Punkt des Trainingsmodells aus Sicht der Partie – abhängig davon, ob der
+ * Klon (V aktuell) Weiß oder Schwarz spielte. Ergebnis immer aus Weiß-Sicht.
+ */
+export function eloScoreForCurrent(result, cloneWhite) {
+  if (result === '1-0') return cloneWhite ? 1 : 0;
+  if (result === '0-1') return cloneWhite ? 0 : 1;
+  return 0.5;
+}
+
 function totalMaterial(board) {
   let m = 0;
   for (let sq = 0; sq < 128; sq++) {
@@ -208,6 +218,10 @@ export class Trainer {
     this.stepsTotal = this.net.steps || current.meta.steps || 0;
     this.stats.steps = this.stepsTotal;
     this.lastSnapshotAt = this.currentModel.meta.lastSnapshotAt || 0;
+    // Farbwechsel pro gestarteter Partie – auch nach einem Neustart konsistent.
+    this.stats.tournamentGames = db
+      .prepare("SELECT COUNT(*) AS n FROM games WHERE kind='tournament'")
+      .get().n;
   }
 
   loadBuffer() {
@@ -227,6 +241,12 @@ export class Trainer {
     this.initModels();
     if (!this.buffer.length) this.loadBuffer();
     if (!this.valSet.length) this.buildValSet();
+    // Validierungsverlust sofort messen, damit die Anzeige nie leer startet.
+    if (this.valSet.length && this.valLoss === null) {
+      const v = this.net.lossFor(this.valSet);
+      if (v) this.valLoss = Number(v.loss.toFixed(4));
+      this.paramNorm = Number(this.net.paramNorm().toFixed(3));
+    }
     this.supervisedEval();
     this.running = true;
     this.startedAt = now();
@@ -248,9 +268,24 @@ export class Trainer {
     return this.getState();
   }
 
+  /**
+   * Geordnetes Herunterfahren: Checkpoint schreiben, aber den Zustand
+   * "Training läuft" beibehalten, damit der Neustart automatisch fortsetzt.
+   */
+  shutdown() {
+    this.running = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.persistCurrent(true);
+  }
+
   resumeIfNeeded() {
     this.initModels();
     this.loadBuffer();
+    // Partien, die beim letzten Prozessende liefen, sind nicht mehr aktiv.
+    db.prepare(
+      "UPDATE games SET reason='abgebrochen', finished_at=? WHERE kind='tournament' AND result IS NULL AND reason IS NULL",
+    ).run(now());
     if (getSetting('training_running', false)) {
       this.start();
       return true;
@@ -638,6 +673,13 @@ export class Trainer {
 
   trainStep() {
     if (this.buffer.length < 24) return null;
+    // Validierungsmenge nachziehen, sobald genug echte Positionen da sind.
+    if (!this.valSet.length) this.buildValSet();
+    if (this.valLoss === null && this.valSet.length) {
+      const v = this.net.lossFor(this.valSet);
+      if (v) this.valLoss = Number(v.loss.toFixed(4));
+      this.paramNorm = Number(this.net.paramNorm().toFixed(3));
+    }
     const batch = [];
     const size = 16;
     const pool = this.correctionPool();
@@ -829,9 +871,10 @@ export class Trainer {
       lastMove: null,
       version: frozen.steps || 0,
       startFen: b.toFen(),
-      // Farben wechseln pro Partie (faire Vergleichsserie, siehe Validierung).
+      // Farben wechseln pro gestarteter Partie (faire Vergleichsserie).
       cloneWhite: this.stats.tournamentGames % 2 === 1,
     };
+    this.stats.tournamentGames++;
     this.cloneSearcher.setNet(frozen);
     this.tournament = t;
     saveGame({
@@ -892,11 +935,9 @@ export class Trainer {
       finished_at: now(),
       meta: { cloneSteps: t.version, score: t.score, plies: t.ply, cloneWhite: t.cloneWhite },
     });
-    this.stats.tournamentGames++;
-
     // Elo: V0 ist mit 1500 verankert, das Trainingsmodell wird aktualisiert.
     const current = modelByRole('current');
-    const scoreForCurrent = result === '0-1' ? 1 : result === '1-0' ? 0 : 0.5;
+    const scoreForCurrent = eloScoreForCurrent(result, t.cloneWhite);
     const K = current.games < 20 ? 32 : current.games < 60 ? 20 : 12;
     const expected = 1 / (1 + Math.pow(10, (this.v0.elo - current.elo) / 400));
     const newElo = current.elo + K * (scoreForCurrent - expected);
@@ -1163,7 +1204,7 @@ export class Trainer {
         { name: 'Value', size: 1, desc: 'Stellungsbewertung tanh' },
         { name: 'Policy', size: 4096, desc: 'Zugwahrscheinlichkeiten' },
       ],
-      sample: this.net.params.slice(0, 256),
+      sample: Array.from(this.net.params.slice(0, 256)),
     };
     if (fen) {
       const b = new Board(fen);

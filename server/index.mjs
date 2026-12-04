@@ -18,6 +18,7 @@ const playSearcher = new Searcher();
 const botNetSearcher = new Searcher();
 let botNet = null;
 let botNetSource = null;
+let botNetSteps = -1;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -118,10 +119,14 @@ function botMove(s) {
   let searcher = playSearcher;
   const current = modelByRole('current');
   if (level >= 8 && current && current.params) {
-    if (botNetSource !== current.id) {
+    // Auch bei gleicher Modell-ID neu laden, wenn das Training neue Gewichte
+    // geschrieben hat – sonst spielt der Bot dauerhaft mit altem Wissen.
+    const steps = current.meta.steps || 0;
+    if (botNetSource !== current.id || botNetSteps !== steps) {
       botNet = Net.fromBuffer(current.params, current.meta);
       botNetSearcher.setNet(botNet);
       botNetSource = current.id;
+      botNetSteps = steps;
     }
     searcher = botNetSearcher;
     cfg.useNet = true;
@@ -373,10 +378,10 @@ server.listen(PORT, '0.0.0.0', () => {
 });
 
 process.on('SIGINT', () => {
-  trainer.stop();
+  trainer.shutdown();
   process.exit(0);
 });
 process.on('SIGTERM', () => {
-  trainer.stop();
+  trainer.shutdown();
   process.exit(0);
 });

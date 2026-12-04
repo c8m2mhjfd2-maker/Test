@@ -147,7 +147,7 @@ export class Searcher {
     if (v === undefined) {
       const out = this.net.forward(encodeFen(board.toFen()), []);
       v = out.value;
-      if (this.nnCache.size > 200000) this.nnCache.clear();
+      if (this.nnCache.size > 30000) this.nnCache.clear();
       this.nnCache.set(board.key, v);
     }
     return v;
@@ -155,9 +155,9 @@ export class Searcher {
 
   evalPosition(board, noise) {
     let cp = evaluateBoard(board);
-    // Das Netz ergänzt die klassische Bewertung, ersetzt sie aber nicht:
-    // ein untrainiertes Netz würde sonst gute Züge verwässern.
-    if (this.activeNet) cp = Math.round(cp * 0.75 + this.nnValue(board) * 450);
+    // Das Netz ergänzt die klassische Bewertung nur schwach: solange es nicht
+    // nachweislich stärker ist, darf es gute Züge nicht verwässern.
+    if (this.activeNet) cp = Math.round(cp * 0.85 + this.nnValue(board) * 900 * 0.15);
     if (noise) cp += Math.round((Math.random() * 2 - 1) * noise);
     return cp;
   }
@@ -236,7 +236,7 @@ export class Searcher {
     if (cfg.tt && bestMove) {
       const flag = best <= alphaOrig ? 'upper' : best >= beta ? 'lower' : 'exact';
       this.tt.set(board.key, { depth, score: best, flag, best: bestMove, ply: 0 });
-      if (this.tt.size > 300000) this.tt.clear();
+      if (this.tt.size > 100000) this.tt.clear();
     }
     return best;
   }
@@ -249,7 +249,7 @@ export class Searcher {
     this.aborted = false;
     this.deadline = Date.now() + timeMs;
     this.activeNet = cfg.useNet ? this.net : null;
-    if (this.nnCache.size > 200000) this.nnCache.clear();
+    if (this.nnCache.size > 30000) this.nnCache.clear();
 
     const rootMoves = board.legalMoves();
     if (rootMoves.length === 0) return null;
