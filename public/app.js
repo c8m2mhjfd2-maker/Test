@@ -1,4 +1,4 @@
-/* Chess Arena – Frontend. Alle Zahlen stammen aus /api/state und /api/net. */
+/* Chess Arena – Frontend. Alle Zahlen kommen aus /api/state bzw. /api/net. */
 (() => {
   'use strict';
 
@@ -8,7 +8,7 @@
   const FILES = 'abcdefgh';
 
   const S = {
-    tab: 'play',
+    tab: 'lab',
     level: 6,
     color: 'w',
     session: null,
@@ -20,10 +20,9 @@
     net: null,
     netFen: null,
     lastNetFetch: 0,
-    replay: null,
   };
 
-  // ---------- Helpers ----------
+  // ---------------- Brett ----------------
   function fenToMap(fen) {
     const map = {};
     const placement = fen.split(' ')[0];
@@ -44,25 +43,19 @@
   }
 
   function squareList(flip) {
-    const list = [];
+    const out = [];
     for (let row = 0; row < 8; row++) {
       for (let col = 0; col < 8; col++) {
         const r = flip ? row : 7 - row;
         const f = flip ? 7 - col : col;
-        list.push({ name: FILES[f] + (r + 1), light: (r + f) % 2 === 1, row, col });
+        out.push({ name: FILES[f] + (r + 1), light: (r + f) % 2 === 1, row, col });
       }
     }
-    return list;
-  }
-
-  function mateInCheck(square, map, turn, inCheck) {
-    if (!inCheck) return false;
-    const p = map[square];
-    return Boolean(p && p.type === 'k' && p.color === turn);
+    return out;
   }
 
   function renderBoard(el, opts) {
-    const { fen, flip = false, lastMove = null, legal = [], selected = null, turn = 'w', inCheck = false, coords = false, onSquare = null } = opts;
+    const { fen, flip = false, lastMove = null, legal = [], selected = null, turn = 'w', inCheck = false, onSquare = null } = opts;
     const map = fenToMap(fen);
     const last = lastMove ? [lastMove.slice(0, 2), lastMove.slice(2, 4)] : [];
     const targets = new Set();
@@ -74,32 +67,18 @@
       d.dataset.sq = sq.name;
       if (last.includes(sq.name)) d.classList.add('last');
       if (selected === sq.name) d.classList.add('sel');
-      if (mateInCheck(sq.name, map, turn, inCheck)) d.classList.add('check');
       const piece = map[sq.name];
+      if (inCheck && piece && piece.type === 'k' && piece.color === turn) d.classList.add('check');
       if (piece) {
         const s = document.createElement('span');
         s.className = `piece ${piece.color}`;
-        s.textContent = GLYPH[piece.type] || '';
+        s.textContent = GLYPH[piece.type];
         d.appendChild(s);
       }
       if (targets.has(sq.name)) {
         const mark = document.createElement('span');
         mark.className = piece ? 'ring' : 'dot';
         d.appendChild(mark);
-      }
-      if (coords) {
-        if (sq.row === 7) {
-          const c = document.createElement('span');
-          c.className = 'coord f';
-          c.textContent = sq.name[0];
-          d.appendChild(c);
-        }
-        if (sq.col === 0) {
-          const c = document.createElement('span');
-          c.className = 'coord r';
-          c.textContent = sq.name[1];
-          d.appendChild(c);
-        }
       }
       if (onSquare) {
         d.addEventListener('pointerdown', (ev) => {
@@ -116,6 +95,32 @@
       }
       el.appendChild(d);
     }
+  }
+
+  function renderShell(shell, opts) {
+    shell.classList.toggle('no-coords', Boolean(opts.hideCoords));
+    const board = document.createElement('div');
+    board.className = 'board';
+    renderBoard(board, opts);
+    shell.innerHTML = '';
+    const ranks = document.createElement('div');
+    ranks.className = 'ranks';
+    for (let i = 0; i < 8; i++) {
+      const s = document.createElement('span');
+      s.textContent = opts.flip ? i + 1 : 8 - i;
+      ranks.appendChild(s);
+    }
+    const files = document.createElement('div');
+    files.className = 'files';
+    for (let i = 0; i < 8; i++) {
+      const s = document.createElement('span');
+      s.textContent = FILES[opts.flip ? 7 - i : i];
+      files.appendChild(s);
+    }
+    const corner = document.createElement('div');
+    corner.className = 'corner';
+    shell.append(ranks, board, corner, files);
+    return board;
   }
 
   function toast(text) {
@@ -139,50 +144,51 @@
 
   const fmt = (n) => (n === null || n === undefined || Number.isNaN(n) ? '–' : new Intl.NumberFormat('de-DE').format(n));
   const fmt1 = (n) => (n === null || n === undefined || Number.isNaN(n) ? '–' : Number(n).toFixed(1));
+  const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
   const duration = (ms) => {
-    const s = Math.floor((ms || 0) / 1000);
+    const s = Math.max(0, Math.floor((ms || 0) / 1000));
     if (s < 60) return `${s} s`;
     const m = Math.floor(s / 60);
-    return `${m} min ${s % 60} s`;
+    return `${m}:${String(s % 60).padStart(2, '0')} min`;
   };
 
-  // ---------- Tabs / Theme ----------
+  // ---------------- Navigation ----------------
   function setTab(tab) {
     S.tab = tab;
-    $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
+    window.scrollTo(0, 0);
+    $$('.nav-icon').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tab}`));
     if (tab === 'lab' && S.state) renderLab(S.state);
     if (tab === 'play') renderSession();
   }
-  $$('.tab').forEach((t) => t.addEventListener('click', () => setTab(t.dataset.tab)));
-
-  const themeBtn = $('#themeBtn');
-  themeBtn.addEventListener('click', () => {
-    document.body.classList.toggle('light');
-    localStorage.setItem('chessTheme', document.body.classList.contains('light') ? 'light' : 'dark');
+  $$('.nav-icon').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
+  $('#brandHome').addEventListener('click', (e) => {
+    e.preventDefault();
+    setTab('lab');
   });
-  if (localStorage.getItem('chessTheme') === 'light') document.body.classList.add('light');
 
-  // ---------- Spiel ----------
+  // ---------------- Spiel ----------------
   function renderSession() {
     const s = S.session;
-    const boardEl = $('#playBoard');
     if (!s) {
-      renderBoard(boardEl, {
+      renderShell($('#playShell'), {
         fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
         flip: S.flip,
-        coords: true,
-        onSquare: (sq, phase, from) => handleSquare(sq, phase, from),
+        onSquare: handleSquare,
       });
-      $('#playStatus').textContent = 'Noch keine Partie gestartet.';
-      $('#moveList').innerHTML = '';
-      $('#turnLine').textContent = '';
+      $('#playStatus').textContent = 'Arena Bot bereit.';
+      $('#turnDot').className = 'status-dot';
+      $('#moveList').innerHTML = '<li class="moves-empty">Noch keine Partie gestartet.</li>';
+      $('#movesExtra').textContent = '';
       $('#evalFill').style.width = '50%';
-      $('#evalText').textContent = '0.0';
+      $('#oppEval').textContent = '0.0';
+      $('#gameOverCard').hidden = true;
+      $('#botSub').textContent = `Stufe ${S.level} · spielt ${S.color === 'b' ? 'Schwarz' : S.color === 'random' ? 'zufällig' : 'Weiß'}`;
       return;
     }
+
     const last = s.moves.length ? s.moves[s.moves.length - 1].uci : null;
-    renderBoard(boardEl, {
+    renderShell($('#playShell'), {
       fen: s.fen,
       flip: S.flip,
       lastMove: last,
@@ -190,8 +196,7 @@
       selected: S.selected,
       turn: s.turn,
       inCheck: s.inCheck,
-      coords: true,
-      onSquare: (sq, phase, from) => handleSquare(sq, phase, from),
+      onSquare: handleSquare,
     });
 
     const playerTurn = s.turn === s.playerColor && !s.finished;
@@ -205,21 +210,24 @@
     $('#playStatus').textContent = s.finished
       ? labels[s.status] || 'Partie beendet.'
       : playerTurn
-        ? `Du bist am Zug (${s.playerColor === 'w' ? 'Weiß' : 'Schwarz'}).`
-        : 'Der Bot ist am Zug.';
-    $('#turnLine').textContent = `Stufe ${s.level} · ${s.moves.length} Halbzüge${s.inCheck ? ' · Schach!' : ''}`;
+        ? 'Du bist am Zug.'
+        : 'Arena Bot berechnet den besten Zug …';
+    $('#turnDot').className = `status-dot${playerTurn ? '' : ' thinking'}`;
+    $('#movesExtra').textContent = `Stufe ${s.level} · ${s.moves.length} Halbzüge`;
+    $('#botSub').textContent = `Stufe ${s.level} · spielt ${s.playerColor === 'w' ? 'Schwarz' : 'Weiß'}`;
 
-    // Stellungsbewertung: Weiß-Perspektive
     const whiteCp = s.eval ? (s.playerColor === 'w' ? s.eval : -s.eval) : 0;
     const clamped = Math.max(-800, Math.min(800, whiteCp));
     $('#evalFill').style.width = `${50 + (clamped / 800) * 50}%`;
-    $('#evalText').textContent = (whiteCp / 100).toFixed(1);
+    $('#oppEval').textContent = (whiteCp / 100).toFixed(1);
 
     const list = $('#moveList');
     list.innerHTML = '';
+    if (!s.moves.length) list.innerHTML = '<li class="moves-empty">Noch keine Züge.</li>';
     for (let i = 0; i < s.moves.length; i += 2) {
       const li = document.createElement('li');
-      const n = document.createElement('span');
+      if (i + 1 >= s.moves.length) li.className = 'current';
+      const n = document.createElement('b');
       n.textContent = `${i / 2 + 1}.`;
       const w = document.createElement('span');
       w.textContent = s.moves[i] ? s.moves[i].san : '';
@@ -229,20 +237,29 @@
       list.appendChild(li);
     }
     list.scrollTop = list.scrollHeight;
-  }
+    $('#playStatus').closest('.play-main').querySelector('#resignBtn').hidden = false;
 
-  function legalFrom(from) {
-    return S.session ? S.session.legal.filter((m) => m.from === from) : [];
+    // Partieende
+    const over = $('#gameOverCard');
+    if (s.finished) {
+      over.hidden = false;
+      const playerWon =
+        (s.status === 'checkmate' && ((s.turn === 'w' && s.playerColor === 'b') || (s.turn === 'b' && s.playerColor === 'w')));
+      const draw = s.status !== 'checkmate';
+      $('#overTitle').textContent =
+        s.status === 'checkmate' ? 'Schachmatt!' : s.status === 'stalemate' ? 'Patt' : 'Remis';
+      $('#overSub').textContent = draw ? 'Die Partie endet unentschieden.' : playerWon ? 'Du hast gewonnen.' : 'Dein Gegner hat gewonnen.';
+    } else {
+      over.hidden = true;
+    }
   }
 
   function handleSquare(sq, phase, fromSq) {
     const s = S.session;
-    if (!s || s.finished || S.busy) return;
-    if (s.turn !== s.playerColor) return;
+    if (!s || s.finished || S.busy || s.turn !== s.playerColor) return;
     const map = fenToMap(s.fen);
     if (phase === 'up' && fromSq && fromSq !== sq) {
-      const move = s.legal.find((m) => m.from === fromSq && m.to === sq);
-      if (move) return doMove(fromSq, sq);
+      if (s.legal.some((m) => m.from === fromSq && m.to === sq)) return doMove(fromSq, sq);
       S.selected = null;
       renderSession();
       return;
@@ -255,8 +272,7 @@
         return;
       }
       if (S.selected) {
-        const move = s.legal.find((m) => m.from === S.selected && m.to === sq);
-        if (move) return doMove(S.selected, sq);
+        if (s.legal.some((m) => m.from === S.selected && m.to === sq)) return doMove(S.selected, sq);
         S.selected = null;
         renderSession();
       }
@@ -264,20 +280,11 @@
   }
 
   function showPromotion(from, to) {
-    const overlay = $('#promoOverlay');
-    const row = $('#promoRow');
-    row.innerHTML = '';
-    for (const p of ['q', 'r', 'b', 'n']) {
-      const b = document.createElement('button');
-      b.textContent = GLYPH[p];
-      b.title = p;
-      b.addEventListener('click', () => {
-        overlay.hidden = true;
-        sendMove(from + to + p);
-      });
-      row.appendChild(b);
-    }
-    overlay.hidden = false;
+    const choice = window.prompt('Umwandlung: d = Dame, t = Turm, l = Läufer, s = Springer', 'd');
+    if (!choice) return;
+    const map = { d: 'q', q: 'q', t: 'r', r: 'r', l: 'b', b: 'b', s: 'n', n: 'n' };
+    const p = map[choice.trim().toLowerCase()] || 'q';
+    sendMove(from + to + p);
   }
 
   async function doMove(from, to) {
@@ -290,7 +297,8 @@
 
   async function sendMove(uci) {
     S.busy = true;
-    $('#thinking').hidden = false;
+    $('#playStatus').textContent = 'Arena Bot berechnet den besten Zug …';
+    $('#turnDot').className = 'status-dot thinking';
     renderSession();
     try {
       const data = await api('/api/play/move', { method: 'POST', body: { sessionId: S.session.id, uci } });
@@ -299,19 +307,16 @@
       toast(e.message);
     } finally {
       S.busy = false;
-      $('#thinking').hidden = true;
       renderSession();
     }
   }
 
   async function startGame() {
     S.busy = true;
-    $('#thinking').hidden = true;
     try {
-      const data = await api('/api/play/new', { method: 'POST', body: { level: S.level, color: S.color } });
-      S.session = data;
+      S.session = await api('/api/play/new', { method: 'POST', body: { level: S.level, color: S.color } });
       S.selected = null;
-      S.flip = data.playerColor === 'b';
+      S.flip = S.session.playerColor === 'b';
       renderSession();
     } catch (e) {
       toast(e.message);
@@ -323,6 +328,7 @@
   $('#levelRange').addEventListener('input', (e) => {
     S.level = Number(e.target.value);
     $('#levelLabel').textContent = S.level;
+    if ($('#gameOverCard').hidden) $('#botSub').textContent = `Stufe ${S.level}`;
   });
   $$('#colorSeg button').forEach((b) =>
     b.addEventListener('click', () => {
@@ -331,7 +337,9 @@
     }),
   );
   $('#startBtn').addEventListener('click', startGame);
-  $('#newGameBtn').addEventListener('click', startGame);
+  $('#rematchBtn').addEventListener('click', startGame);
+  $('#sameBtn').addEventListener('click', startGame);
+  $('#menuBtn').addEventListener('click', () => setTab('lab'));
   $('#flipBtn').addEventListener('click', () => {
     S.flip = !S.flip;
     renderSession();
@@ -339,222 +347,305 @@
   $('#undoBtn').addEventListener('click', async () => {
     if (!S.session) return;
     try {
-      const data = await api('/api/play/undo', { method: 'POST', body: { sessionId: S.session.id } });
-      S.session = data.session;
+      S.session = (await api('/api/play/undo', { method: 'POST', body: { sessionId: S.session.id } })).session;
       S.selected = null;
       renderSession();
     } catch (e) {
       toast(e.message);
     }
   });
+  $('#resignBtn').addEventListener('click', () => {
+    S.session = null;
+    S.selected = null;
+    renderSession();
+    toast('Partie verlassen – nicht gewertet.');
+  });
 
-  // ---------- Labor ----------
-  const metrics = [
-    ['Bretter', (t) => fmt(t.boards.length), (t) => `${t.boardTarget} Ziel · auto`],
-    ['Stellungen/s', (t) => fmt(t.stats.lastRates.positionsPerSec), () => 'neue Trainingsdaten'],
-    ['Züge/s', (t) => fmt(t.stats.lastRates.movesPerSec), () => 'gespielte Halbzüge'],
-    ['Schritte/s', (t) => fmt1(t.stats.lastRates.stepsPerSec), () => 'Adam-Updates'],
-    ['CPU', (t) => `${t.system.cpuPct}%`, (t) => `${t.system.cpus} Kerne · Last ${t.system.load1}`],
-    ['RAM', (t) => `${fmt(t.system.rssMb)} MB`, (t) => `${fmt(t.system.freeMemMb)} MB frei`],
-    ['Replay-Buffer', (t) => fmt(t.stats.bufferSize), () => 'max. 50.000'],
-    ['Elo V aktuell', (t) => fmt1(t.stats.currentElo), (t) => (t.stats.currentRd > 100 ? 'vorläufig' : `±${Math.round(t.stats.currentRd)}`)],
-  ];
+  // ---------------- Labor ----------------
+  const ICONS = {
+    boards: '<svg viewBox="0 0 24 24" width="13" height="13"><rect x="3" y="3" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="14" y="3" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="3" y="14" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="14" y="14" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>',
+    bolt: '<svg viewBox="0 0 24 24" width="13" height="13"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+    pulse: '<svg viewBox="0 0 24 24" width="13" height="13"><path d="M2 12h4l2-6 4 12 3-8 2 2h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    clock: '<svg viewBox="0 0 24 24" width="13" height="13"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+    replay: '<svg viewBox="0 0 24 24" width="13" height="13"><path d="M4 12a8 8 0 1 0 3-6.2M4 4v5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    elo: '<svg viewBox="0 0 24 24" width="13" height="13"><path d="M4 17l5-6 4 4 7-9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  };
+
+  function perTick() {
+    const r = S.state && S.state.training.stats.lastRates;
+    return r ? r.positionsPerSec : 0;
+  }
+
+  function renderHero(t) {
+    const running = t.running;
+    $('#trainPill').classList.toggle('off', !running);
+    $('#trainPillText').textContent = running ? 'TRAINING AKTIV' : 'TRAINING GESTOPPT';
+    $('#trainTick').textContent = `Tick ${fmt(t.tick)}`;
+    $('#trainCalc').classList.toggle('hidden', !running);
+    $('#trainBtnText').textContent = running ? 'TRAINING STOPPEN' : 'EMPFOHLENES TRAINING STARTEN';
+    $('#trainBtnIcon').textContent = running ? '■' : '▶';
+    $('#trainBtn').classList.toggle('running', running);
+    $('#heroProgress').style.width = running ? `${Math.min(100, 8 + (t.stats.steps % 60) / 60 * 92)}%` : '0%';
+    $('#labLead').textContent = running
+      ? `Die Steuerung verteilt Übungs-, Korrektur- und Analysebretter selbst, trainiert das neuronale Netz mit echten Gradientenschritten und lässt parallel das Turnier laufen. Du kannst das Labor jederzeit verlassen und gegen den Bot spielen – das Training läuft serverseitig weiter.`
+      : 'Das Training ist gestoppt. Mit einem Klick startet die Steuerung und verteilt Übungs-, Korrektur- und Analysebretter selbst; das Netz wird mit echten Gradientenschritten trainiert, das Turnier läuft parallel.';
+
+    const m = S.state.models;
+    const cells = [
+      ['V0', m.v0 ? 'V0' : '–', 'Engine-Basis'],
+      ['AKTUELL', m.current ? m.current.label : '–', m.current ? `${fmt(m.current.steps)} Schritte` : '–'],
+      ['KLON', m.clone ? m.clone.label : '–', 'Turnier eingefroren'],
+      ['CHAMPION', m.champion ? (m.champion.kind === 'classical' ? 'V0' : 'validiert') : '–', m.champion && m.champion.kind !== 'classical' ? `Elo ${fmt1(m.champion.elo)}` : 'validiert'],
+    ];
+    const grid = $('#modelGrid');
+    grid.innerHTML = '';
+    for (const [k, v, s] of cells) {
+      const d = document.createElement('div');
+      d.className = 'model-cell';
+      d.innerHTML = `<div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div>`;
+      grid.appendChild(d);
+    }
+  }
+
+  function metric(label, icon, value, sub, mint) {
+    const d = document.createElement('div');
+    d.className = 'metric';
+    d.innerHTML = `<div class="m-label">${icon}${label}</div><div class="m-value${mint ? ' mint' : ''}">${value}</div><div class="m-sub">${sub}</div>`;
+    return d;
+  }
 
   function renderMetrics(t) {
+    const rates = t.stats.lastRates || {};
     const el = $('#metrics');
     el.innerHTML = '';
-    for (const [name, value, sub] of metrics) {
+    const actual = t.planDetail.actual;
+    el.appendChild(metric('Aktive Bretter', ICONS.boards, fmt(t.boards.length), `${actual.practice} Übung · ${actual.analysis} Analyse · ${actual.correction} Korrektur`, true));
+    el.appendChild(metric('Positionen/s', ICONS.bolt, fmt(rates.positionsPerSec ?? 0), `${fmt(t.batch.positions)} pro Schritt`));
+    el.appendChild(metric('Schritte/s', ICONS.pulse, fmt1(rates.stepsPerSec ?? 0), `${fmt(t.batch.batch || 0)} Ziele pro Batch`));
+    el.appendChild(metric('Batch-Dauer', ICONS.clock, `${fmt(t.batch.ms || 0)} ms`, 'Adam-Update'));
+    el.appendChild(metric('Replay Buffer', ICONS.replay, fmt(t.stats.bufferSize), 'Ziel 50.000'));
+    const games = S.state.models.current ? S.state.models.current.games : 0;
+    el.appendChild(metric(games >= 10 ? 'Elo (belastbar)' : 'Elo (vorläufig)', ICONS.elo, fmt1(t.stats.currentElo), `± ${fmt(t.stats.currentRd)} · ${fmt(games)} Partien`, true));
+    el.appendChild(metric('CPU', ICONS.pulse, `${t.system.cpuPct}%`, `${t.system.cpus} Kerne · Last ${t.system.load1}`));
+    el.appendChild(metric('RAM', ICONS.boards, `${fmt(t.system.rssMb)} MB`, `${fmt(t.system.freeMemMb)} MB frei`));
+  }
+
+  function renderPlan(t) {
+    const { planned, insights, weaknesses, correctionStats } = t.planDetail;
+    const total = Math.max(1, planned.practice + planned.correction + planned.analysis);
+    const bar = $('#planBar');
+    bar.querySelector('.seg-practice').style.width = `${(planned.practice / total) * 100}%`;
+    bar.querySelector('.seg-correction').style.width = `${(planned.correction / total) * 100}%`;
+    bar.querySelector('.seg-analysis').style.width = `${(planned.analysis / total) * 100}%`;
+
+    const cols = $('#planCols');
+    cols.innerHTML = '';
+    for (const [n, label] of [
+      [planned.practice, 'Übungsbretter'],
+      [planned.correction, 'Korrekturbretter'],
+      [planned.analysis, 'Analysebretter'],
+    ]) {
       const d = document.createElement('div');
-      d.className = 'metric';
-      const k = document.createElement('div');
-      k.className = 'k';
-      k.textContent = name;
-      const v = document.createElement('div');
-      v.className = 'v';
-      v.textContent = value(t);
-      const s = document.createElement('div');
-      s.className = 's';
-      s.textContent = sub(t);
-      d.append(k, v, s);
-      el.appendChild(d);
+      d.className = 'plan-col';
+      d.innerHTML = `<div class="n">${n}</div><div class="l">${label}</div>`;
+      cols.appendChild(d);
     }
-  }
 
-  function renderChips(state) {
-    const t = state.training;
-    const el = $('#statusChips');
-    el.innerHTML = '';
-    const items = [
-      ['Training', t.running ? 'läuft' : 'gestoppt', t.running],
-      ['Übungsbretter', String(t.boards.filter((b) => b.kind === 'practice').length), false],
-      ['Korrekturbretter', String(t.boards.filter((b) => b.kind === 'correction').length), false],
-      ['Analysebretter', String(t.boards.filter((b) => b.kind === 'analysis').length), false],
-      ['Tick', `${t.system.tickAvgMs} ms`, false],
-      ['Datenbank', `${t.persisted.positions} Stellungen`, false],
-    ];
-    for (const [k, v, live] of items) {
+    const list = $('#insights');
+    list.innerHTML = '';
+    for (const text of insights) {
+      const li = document.createElement('li');
+      li.textContent = text;
+      list.appendChild(li);
+    }
+
+    const chips = $('#planChips');
+    chips.innerHTML = '';
+    for (const w of weaknesses.slice(0, 6)) {
       const c = document.createElement('span');
-      c.className = 'chip';
-      if (live) {
-        const d = document.createElement('i');
-        d.className = 'dotlive on';
-        c.appendChild(d);
-      }
-      c.append(`${k}: `);
-      const b = document.createElement('strong');
-      b.textContent = v;
-      c.appendChild(b);
-      el.appendChild(c);
+      c.className = `chip${w.need === 'hoch' ? ' hot' : ''}`;
+      c.textContent = `${cap(w.key)}: ${w.need === 'hoch' ? 'Hoch' : w.need === 'mittel' ? 'Mittel' : 'Offen'}`;
+      chips.appendChild(c);
     }
-    const btn = $('#trainBtn');
-    btn.textContent = t.running ? 'TRAINING ANHALTEN' : 'EMPFOHLENES TRAINING STARTEN';
-    btn.classList.toggle('running', t.running);
-    $('#labSub').textContent = t.running
-      ? `Training aktiv · ${t.boards.length} Bretter · ${t.stats.games} Partien · ${fmt(t.stats.steps)} Schritte`
-      : 'Die Steuerung verteilt Übungs-, Korrektur- und Analysebretter selbst.';
+    $('#bufferRow').textContent = `${fmt(t.stats.bufferSize)} / 50.000`;
+    return { correctionStats };
   }
 
-  function boardCard(b) {
-    const el = document.createElement('div');
-    el.className = 'mini';
-    const board = document.createElement('div');
-    board.className = 'board';
-    renderBoard(board, {
-      fen: b.fen,
-      flip: false,
-      lastMove: b.moves.length ? b.moves[b.moves.length - 1] : null,
-      turn: b.turn,
-    });
-    const purpose = document.createElement('div');
-    purpose.className = 'purpose';
-    purpose.textContent = b.purpose;
-    const meta = document.createElement('div');
-    meta.className = 'meta';
-    const tag = document.createElement('span');
-    tag.className = `tag ${b.kind}`;
-    tag.textContent = b.kind === 'practice' ? 'Übung' : b.kind === 'correction' ? 'Korrektur' : 'Analyse';
-    const info = document.createElement('span');
-    info.textContent = `${b.moveCount} Züge · ${fmt1(b.score / 100)}`;
-    meta.append(tag, info);
-    el.append(board, purpose, meta);
-    el.addEventListener('click', () => openBoardModal(b));
-    return el;
+  function miniBoard(fen, opts = {}) {
+    const shell = document.createElement('div');
+    shell.className = 'board-shell';
+    renderShell(shell, { fen, flip: false, lastMove: opts.lastMove || null, turn: opts.turn || 'w', hideCoords: true });
+    return shell;
   }
 
   function renderBoards(t) {
     const el = $('#boards');
     el.innerHTML = '';
+    $('#boardsCount').textContent = `${t.boards.length} aktiv`;
     if (!t.boards.length) {
-      const p = document.createElement('p');
-      p.className = 'muted';
-      p.textContent = t.running ? 'Bretter werden gestartet …' : 'Training starten, um Bretter zu sehen.';
-      el.appendChild(p);
+      el.innerHTML = '<p class="note">Kein Brett aktiv. Training starten, um zuzusehen.</p>';
       return;
     }
-    for (const b of t.boards) el.appendChild(boardCard(b));
-    $('#boardsInfo').textContent = `${t.boards.length} Bretter · Bewertung aus Sicht des Ziehenden`;
+    for (const b of t.boards) {
+      const card = document.createElement('div');
+      card.className = 'mini';
+      const head = document.createElement('div');
+      head.className = 'mini-head';
+      const title = document.createElement('div');
+      title.className = 'mini-title-b';
+      title.innerHTML = `Brett ${b.id} <span>${b.kind === 'practice' ? 'Übung' : b.kind === 'correction' ? 'Korrektur' : 'Analyse'}</span>`;
+      const badge = document.createElement('span');
+      badge.className = 'badge live';
+      badge.textContent = '● läuft';
+      head.append(title, badge);
+      card.appendChild(head);
+      card.appendChild(miniBoard(b.fen, { lastMove: b.moves.length ? b.moves[b.moves.length - 1] : null, turn: b.turn }));
+      const purpose = document.createElement('div');
+      purpose.className = 'mini-purpose';
+      purpose.textContent = b.purpose;
+      const meta = document.createElement('div');
+      meta.className = 'mini-meta';
+      const score = b.score / 100;
+      const scoreEl = document.createElement('span');
+      scoreEl.className = score >= 0 ? 'eval-pos' : 'eval-neg';
+      scoreEl.textContent = `${score >= 0 ? '+' : ''}${score.toFixed(2)}`;
+      const movesEl = document.createElement('span');
+      movesEl.textContent = `${b.moveCount} Züge`;
+      const verEl = document.createElement('span');
+      verEl.textContent = `v${b.modelVersion}`;
+      meta.append(scoreEl, movesEl, verEl);
+      card.append(purpose, meta);
+      card.addEventListener('click', () => openBoardModal(b));
+      el.appendChild(card);
+    }
+  }
+
+  function renderCorrections(t) {
+    const el = $('#corrections');
+    el.innerHTML = '';
+    const rows = t.corrections || [];
+    const open = rows.filter((r) => r.status === 'offen').length;
+    const totalOpen = t.planDetail.correctionStats.count;
+    $('#correctionsCount').textContent = `${totalOpen} offen`;
+    if (!rows.length) {
+      el.innerHTML = '<p class="note">Noch keine Fehler erkannt – die Analyse läuft mit.</p>';
+      return;
+    }
+    for (const r of rows.slice(0, 10)) {
+      const card = document.createElement('div');
+      card.className = 'corr';
+      const thumb = document.createElement('div');
+      thumb.className = 'thumb';
+      thumb.appendChild(miniBoard(r.fen));
+      const body = document.createElement('div');
+      body.className = 'corr-body';
+      const top = document.createElement('div');
+      top.className = 'corr-top';
+      top.innerHTML = `<span class="warn">⚠</span> ${cap(r.phase)}`;
+      const loss = document.createElement('div');
+      loss.className = 'corr-loss';
+      loss.textContent = `−${fmt(r.loss)} cp`;
+      const text = document.createElement('div');
+      text.className = 'corr-text';
+      text.innerHTML = `Modell spielte <b>${r.played}</b>, Engine empfiehlt <b>${r.best}</b> (−${fmt(r.loss)} cp).`;
+      body.append(top, loss, text);
+      const badge = document.createElement('span');
+      badge.className = `badge corr-state ${r.status === 'behoben' ? 'fixed' : r.status === 'geprüft' ? 'checked' : 'open'}`;
+      badge.textContent = r.status;
+      card.append(thumb, body, badge);
+      card.addEventListener('click', () => openBoardModal({ fen: r.fen, purpose: `${cap(r.phase)} · −${r.loss} cp`, moves: [], score: 0, moveCount: 0, depth: 0, modelVersion: 0, durationMs: 0, kind: 'correction' }));
+      el.appendChild(card);
+    }
   }
 
   function renderTournament(t) {
     const tour = t.tournament;
-    const boardEl = $('#tourBoard');
-    const stateEl = $('#tourState');
+    const shell = $('#tourShell');
     if (!tour) {
-      renderBoard(boardEl, { fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1' });
-      $('#tourPly').textContent = '0';
-      $('#tourEval').textContent = '–';
-      $('#tourTime').textContent = '–';
-      $('#tourVersion').textContent = '–';
-      $('#tourMoves').textContent = '–';
-      stateEl.textContent = 'wartet';
-      stateEl.classList.remove('live');
+      renderShell(shell, { fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1' });
+      $('#whiteLabel').textContent = 'Weiß: –';
+      $('#blackLabel').textContent = 'Schwarz: –';
+      $('#tourEval').textContent = '0.0';
+      $('#tourEvalFill').style.width = '50%';
+      $('#tourMoveNo').textContent = 'Zug 0 · 0 Halbzüge';
+      $('#tourDuration').textContent = '0 s';
+      $('#cloneVersion').textContent = '–';
+      $('#tourResult').textContent = 'wartet';
+      $('#tourMoves').innerHTML = '';
       return;
     }
-    renderBoard(boardEl, {
+    renderShell(shell, {
       fen: tour.fen,
       lastMove: tour.lastMove,
       turn: tour.turn,
+      flip: !tour.cloneWhite,
     });
-    $('#tourPly').textContent = `${tour.moveCount} Halbzüge`;
-    $('#tourEval').textContent = fmt1(tour.score / 100);
-    $('#tourTime').textContent = duration(tour.durationMs);
-    $('#tourVersion').textContent = `Snapshot ${tour.cloneVersion}`;
-    $('#tourMoves').textContent = tour.moves.slice(-6).join(' ') || '–';
-    stateEl.textContent = tour.finished ? 'beendet' : 'live';
-    stateEl.classList.toggle('live', !tour.finished);
+    $('#whiteLabel').textContent = `Weiß: ${tour.whiteLabel}`;
+    $('#blackLabel').textContent = `Schwarz: ${tour.blackLabel}`;
+    const mateScore = Math.abs(tour.scoreWhite) > 5000;
+    $('#tourEval').textContent = mateScore
+      ? `Matt ${tour.scoreWhite > 0 ? 'für Weiß' : 'für Schwarz'}`
+      : `${tour.scoreWhite >= 0 ? '+' : ''}${(tour.scoreWhite / 100).toFixed(1)}`;
+    const clampedEval = mateScore ? (tour.scoreWhite > 0 ? 50 : -50) : Math.max(-50, Math.min(50, tour.scoreWhite / 20));
+    $('#tourEvalFill').style.width = `${50 + clampedEval}%`;
+    $('#tourMoveNo').textContent = `Zug ${tour.moveNo} · ${tour.moveCount} Halbzüge`;
+    $('#tourDuration').textContent = duration(tour.durationMs);
+    $('#cloneVersion').textContent = `v${tour.cloneVersion}-klon`;
+    $('#tourResult').textContent = tour.finished ? 'beendet' : 'läuft';
+
+    const ol = $('#tourMoves');
+    ol.innerHTML = '';
+    const sans = tour.allMoves || [];
+    for (let i = 0; i < sans.length; i += 2) {
+      const li = document.createElement('li');
+      li.innerHTML = `<b>${i / 2 + 1}.</b><span>${sans[i] || ''}</span><span>${sans[i + 1] || ''}</span>`;
+      ol.appendChild(li);
+    }
   }
 
   function renderHistory(state) {
     const el = $('#tourHistory');
     el.innerHTML = '';
     if (!state.tournamentHistory.length) {
-      const p = document.createElement('p');
-      p.className = 'muted';
-      p.textContent = 'Noch keine abgeschlossene Turnierpartie.';
-      el.appendChild(p);
+      el.innerHTML = '<p class="note">Noch keine abgeschlossene Turnierpartie.</p>';
       return;
     }
-    for (const g of state.tournamentHistory) {
+    state.tournamentHistory.forEach((g, i) => {
       const b = document.createElement('button');
+      const n = state.tournamentHistory.length - i;
       const left = document.createElement('span');
-      left.textContent = `${new Date(g.created_at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} · ${g.result || 'laufend'}`;
-      const right = document.createElement('span');
-      right.textContent = `${g.meta.cloneSteps ?? '?'} Schritte`;
-      b.append(left, right);
+      left.className = 'h-left';
+      left.innerHTML = `<span class="h-title">Partie ${n}</span><span class="h-sub">v${g.meta.cloneSteps ?? '?'}-klon · ${g.meta.plies ?? 0} Züge</span>`;
+      const res = document.createElement('span');
+      res.className = 'h-result';
+      res.textContent = g.result || 'läuft';
+      b.append(left, res);
       b.addEventListener('click', () => openGameModal(g.id));
       el.appendChild(b);
-    }
+    });
   }
 
-  function renderModels(state) {
-    const el = $('#models');
+  function renderLiveLog(t) {
+    const el = $('#liveLog');
     el.innerHTML = '';
-    const items = [
-      ['V0 Original', state.models.v0 ? fmt1(state.models.v0.elo) : '–', state.models.v0 ? `RD ${Math.round(state.models.v0.rd)} · eingefroren` : '', false],
-      [
-        'V aktuell',
-        state.models.current ? fmt1(state.models.current.elo) : '–',
-        state.models.current
-          ? `${state.models.current.games} Partien · ${state.models.current.wins}/${state.models.current.draws}/${state.models.current.losses}`
-          : '',
-        false,
-      ],
-      [
-        'Champion',
-        state.models.champion ? fmt1(state.models.champion.elo) : '–',
-        state.models.champion ? state.models.champion.kind === 'classical' ? 'Startchampion V0' : `validiert (${state.models.champion.meta.validatedGames} Partien)` : '',
-        true,
-      ],
-      ['Klon', state.models.clone ? `#${state.models.clone.steps}` : '–', state.models.clone ? 'Snapshot für Turnier' : 'noch keiner', false],
-    ];
-    for (const [name, elo, detail, champ] of items) {
-      const d = document.createElement('div');
-      d.className = `model${champ ? ' champ' : ''}`;
-      const n = document.createElement('div');
-      n.className = 'name';
-      n.textContent = name;
-      const e = document.createElement('div');
-      e.className = 'elo';
-      e.textContent = elo;
-      const de = document.createElement('div');
-      de.className = 'detail';
-      de.textContent = detail;
-      d.append(n, e, de);
-      el.appendChild(d);
+    const rows = (t.loss || []).slice().reverse().slice(0, 7);
+    $('#liveState').classList.toggle('off', !t.running);
+    if (!rows.length) {
+      el.innerHTML = '<div class="log-empty">Noch keine Trainingsschritte.</div>';
+      return;
     }
-    const cur = state.models.current;
-    $('#eloHint').textContent = cur
-      ? cur.games < 20
-        ? `vorläufig (${cur.games} Partien, RD ${Math.round(cur.rd)})`
-        : `${cur.games} Testpartien`
-      : '';
+    rows.forEach((r, i) => {
+      const row = document.createElement('div');
+      row.className = `log-row${i === 0 ? ' current' : ''}`;
+      row.innerHTML = `<span>#${r.step}</span><span>${r.positions ?? 0} Pos · Batch ${r.batch ?? 0}</span><span class="lr-loss">${Number(r.loss).toFixed(2)}</span><span class="lr-time">${new Date(r.ts).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>`;
+      el.appendChild(row);
+    });
   }
 
-  // ---------- Charts ----------
   function setupCanvas(canvas) {
     const dpr = window.devicePixelRatio || 1;
     const w = canvas.clientWidth || 400;
-    const h = Number(canvas.getAttribute('height')) || 180;
+    const h = Number(canvas.getAttribute('height')) || 150;
     canvas.width = w * dpr;
     canvas.height = h * dpr;
     canvas.style.height = `${h}px`;
@@ -563,115 +654,170 @@
     return { ctx, w, h };
   }
 
-  function drawSeries(canvas, values, color) {
+  function drawElo(series) {
+    const canvas = $('#eloChart');
     const { ctx, w, h } = setupCanvas(canvas);
     ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(148,163,184,.25)';
+    const values = series.map((p) => p.elo);
+    ctx.strokeStyle = 'rgba(139,163,157,.18)';
+    ctx.fillStyle = 'rgba(139,163,157,.75)';
+    ctx.font = '10px system-ui';
     ctx.lineWidth = 1;
-    for (let i = 1; i < 4; i++) {
-      const y = (h / 4) * i;
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
-      ctx.stroke();
-    }
-    if (!values.length) {
-      ctx.fillStyle = 'rgba(147,164,192,.9)';
-      ctx.font = '12px system-ui';
-      ctx.fillText('noch keine Daten', 10, h / 2);
+    if (values.length < 2) {
+      ctx.fillText('noch keine Partien', 8, h / 2);
       return;
     }
     const min = Math.min(...values);
     const max = Math.max(...values);
-    const pad = Math.max(4, (max - min) * 0.15);
+    const pad = Math.max(6, (max - min) * 0.25);
     const lo = min - pad;
     const hi = max + pad;
+    for (let i = 0; i < 4; i++) {
+      const y = 8 + (i / 3) * (h - 24);
+      ctx.beginPath();
+      ctx.moveTo(34, y);
+      ctx.lineTo(w - 4, y);
+      ctx.stroke();
+      ctx.fillText(String(Math.round(hi - (i / 3) * (hi - lo))), 2, y + 3);
+    }
     ctx.beginPath();
     values.forEach((v, i) => {
-      const x = values.length === 1 ? w / 2 : (i / (values.length - 1)) * (w - 12) + 6;
-      const y = h - 10 - ((v - lo) / (hi - lo || 1)) * (h - 20);
+      const x = 34 + (i / (values.length - 1)) * (w - 40);
+      const y = h - 12 - ((v - lo) / (hi - lo || 1)) * (h - 26);
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
-    ctx.strokeStyle = color;
+    ctx.strokeStyle = '#2ee6a8';
     ctx.lineWidth = 2;
     ctx.stroke();
-    const last = values[values.length - 1];
-    ctx.fillStyle = color;
-    ctx.font = '600 12px system-ui';
-    ctx.fillText(Number(last).toFixed(1), 8, 14);
   }
 
-  function renderCharts(state) {
-    drawSeries($('#eloChart'), state.elo.series.map((p) => p.elo), '#f2b23e');
-    const losses = state.training.loss.map((l) => l.loss).filter((v) => Number.isFinite(v));
-    drawSeries($('#lossChart'), losses, '#4ade80');
-    $('#lossInfo').textContent = losses.length ? `letzte ${losses.length} Schritte` : 'noch keine Schritte';
-    $('#bufferSize').textContent = fmt(state.training.stats.bufferSize);
-    $('#stepCount').textContent = fmt(state.training.stats.steps);
+  function renderElo(state) {
+    const m = state.models;
+    const cur = m.current || {};
+    const elo = cur.elo ?? null;
+    $('#eloValue').textContent = elo === null ? '–' : fmt1(elo);
+    $('#eloRd').textContent = `± ${Math.round(cur.rd ?? 0)}`;
+    const conf = $('#eloConfidence');
+    const reliable = (cur.games || 0) >= 10;
+    conf.textContent = reliable ? 'belastbar' : 'vorläufig';
+    conf.classList.toggle('solid', reliable);
+
+    const stats = $('#eloStats');
+    stats.innerHTML = '';
+    for (const [n, l] of [[cur.wins || 0, 'Siege'], [cur.draws || 0, 'Remis'], [cur.losses || 0, 'Niederlagen'], [cur.games || 0, 'Partien']]) {
+      const d = document.createElement('div');
+      d.innerHTML = `<strong>${fmt(n)}</strong><span>${l}</span>`;
+      stats.appendChild(d);
+    }
+    drawElo(state.elo.series || []);
+    $('#eloV0').textContent = fmt(state.elo.v0Elo);
+    $('#eloChampion').textContent = m.champion ? fmt1(m.champion.elo) : '–';
+    $('#eloChampionModel').textContent = state.elo.championModel || '–';
+    const change = state.elo.lastChange;
+    $('#eloLast').textContent = change === null || change === undefined ? '–' : `${change > 0 ? '+' : ''}${change.toFixed(1)}`;
   }
 
-  // ---------- Netz ----------
-  function drawNet(state) {
+  function renderSnapshot(t) {
+    const left = t.snapshotLeftSec ?? 0;
+    const elapsed = Math.max(0, 300 - left);
+    $('#snapshotFill').style.width = `${Math.min(100, (elapsed / 300) * 100)}%`;
+    $('#snapshotText').textContent = `${elapsed} s Trainingszeit`;
+  }
+
+  function renderWeaknesses(t) {
+    const el = $('#weaknesses');
+    el.innerHTML = '';
+    const ws = t.planDetail.weaknesses || [];
+    const max = Math.max(...ws.map((w) => w.share), 0.01);
+    for (const w of ws) {
+      const row = document.createElement('div');
+      row.className = `weak-row${w.need === 'hoch' ? ' high' : w.need === 'mittel' ? ' mid' : ''}`;
+      row.innerHTML = `<div class="w-head"><span>${cap(w.key)}</span><span>${w.need}</span></div><div class="w-bar"><i style="width:${Math.round((w.share / max) * 100)}%"></i></div>`;
+      el.appendChild(row);
+    }
+    const cs = t.planDetail.correctionStats;
+    $('#weakFootnote').textContent = `Grundlage: ${fmt(cs.count)} Korrekturalysen · Ø Verlust ${fmt(cs.avgLoss)} cp`;
+  }
+
+  function drawNet() {
     const canvas = $('#netCanvas');
     const { ctx, w, h } = setupCanvas(canvas);
     ctx.clearRect(0, 0, w, h);
     const hidden = S.net && S.net.activation ? S.net.activation.hidden : [];
     const cols = [
-      { x: w * 0.12, n: 32, label: 'Eingabe 773' },
-      { x: w * 0.5, n: 64, label: 'Versteckt 64' },
+      { x: w * 0.14, n: 32, label: 'Eingabe 773' },
+      { x: w * 0.52, n: 64, label: 'Versteckt 64' },
       { x: w * 0.86, n: 2, label: 'Value · Policy' },
     ];
-    // Verbindungen
     ctx.lineWidth = 0.5;
-    for (let j = 0; j < 64; j += 1) {
-      const y2 = 22 + (j / 63) * (h - 44);
-      const a = hidden.length ? Math.min(1, Math.abs(hidden[j])) * 0.35 : 0.06;
-      ctx.strokeStyle = `rgba(74,222,128,${a.toFixed(3)})`;
+    for (let j = 0; j < 64; j++) {
+      const y2 = 26 + (j / 63) * (h - 50);
+      const a = hidden.length ? Math.min(1, Math.abs(hidden[j])) * 0.3 : 0.05;
+      ctx.strokeStyle = `rgba(46,230,168,${a.toFixed(3)})`;
       ctx.beginPath();
-      ctx.moveTo(cols[0].x, 22 + (j % 32) / 31 * (h - 44));
+      ctx.moveTo(cols[0].x, 26 + ((j % 32) / 31) * (h - 50));
       ctx.lineTo(cols[1].x, y2);
       ctx.stroke();
       ctx.strokeStyle = `rgba(242,178,62,${(a * 0.7).toFixed(3)})`;
       ctx.beginPath();
       ctx.moveTo(cols[1].x, y2);
-      ctx.lineTo(cols[2].x, h * (j % 2 ? 0.36 : 0.64));
+      ctx.lineTo(cols[2].x, j % 2 ? h * 0.62 : h * 0.38);
       ctx.stroke();
     }
-    // Neuronen
     for (let i = 0; i < 32; i++) {
-      const y = 22 + (i / 31) * (h - 44);
       ctx.beginPath();
-      ctx.arc(cols[0].x, y, 2.4, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(147,197,253,.75)';
+      ctx.arc(cols[0].x, 26 + (i / 31) * (h - 50), 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(90,169,245,.7)';
       ctx.fill();
     }
     for (let j = 0; j < 64; j++) {
-      const y = 22 + (j / 63) * (h - 44);
       const act = hidden.length ? Math.min(1, Math.abs(hidden[j])) : 0;
       ctx.beginPath();
-      ctx.arc(cols[1].x, y, 2.2 + act * 2.6, 0, Math.PI * 2);
-      ctx.fillStyle = act > 0 ? `rgba(74,222,128,${0.35 + act * 0.65})` : 'rgba(148,163,184,.25)';
+      ctx.arc(cols[1].x, 26 + (j / 63) * (h - 50), 2 + act * 2.4, 0, Math.PI * 2);
+      ctx.fillStyle = act > 0 ? `rgba(46,230,168,${0.3 + act * 0.7})` : 'rgba(139,163,157,.22)';
       ctx.fill();
     }
     for (let k = 0; k < 2; k++) {
-      const y = k ? h * 0.64 : h * 0.36;
+      const y = k ? h * 0.62 : h * 0.38;
       ctx.beginPath();
-      ctx.arc(cols[2].x, y, 8, 0, Math.PI * 2);
-      ctx.fillStyle = k ? 'rgba(242,178,62,.9)' : 'rgba(74,222,128,.9)';
+      ctx.arc(cols[2].x, y, 7, 0, Math.PI * 2);
+      ctx.fillStyle = k ? 'rgba(242,178,62,.9)' : 'rgba(46,230,168,.9)';
       ctx.fill();
-      ctx.fillStyle = 'rgba(232,238,252,.85)';
-      ctx.font = '11px system-ui';
-      ctx.fillText(k ? 'Policy' : 'Value', cols[2].x + 14, y + 4);
+      ctx.fillStyle = 'rgba(232,242,239,.85)';
+      ctx.font = '10px system-ui';
+      ctx.fillText(k ? 'Policy' : 'Value', cols[2].x + 12, y + 3);
     }
-    ctx.fillStyle = 'rgba(147,164,192,.9)';
-    ctx.font = '11px system-ui';
-    for (const c of cols) ctx.fillText(c.label, c.x - 26, 12);
-    if (!hidden.length) {
-      ctx.fillStyle = 'rgba(147,164,192,.8)';
-      ctx.font = '12px system-ui';
-      ctx.fillText('Aktivierungen erscheinen, sobald ein Brett läuft', w * 0.24, h - 6);
+    ctx.fillStyle = 'rgba(139,163,157,.85)';
+    ctx.font = '10px system-ui';
+    for (const c of cols) ctx.fillText(c.label, c.x - 26, 13);
+  }
+
+  function renderNetPanel() {
+    const n = S.net;
+    if (!n) return;
+    $('#netInfo').textContent = `Schritt ${fmt(n.steps)} · Lernrate ${n.lr}`;
+    $('#netParams').textContent = fmt(n.arch.params);
+    $('#netValue').textContent = n.activation ? n.activation.value.toFixed(3) : '–';
+    $('#netInputs').textContent = n.activation ? `${n.activation.inputActive} von 773` : '–';
+    $('#netFen').textContent = S.netFen ? S.netFen.split(' ')[0].slice(0, 24) + '…' : '–';
+    const list = $('#policyList');
+    list.innerHTML = '';
+    if (n.activation) {
+      for (const p of n.activation.policy) {
+        const li = document.createElement('li');
+        li.textContent = `${p.move} · ${p.p.toFixed(2)}`;
+        list.appendChild(li);
+      }
     }
+    const ls = $('#layerStats');
+    ls.innerHTML = '';
+    for (const [name, s] of Object.entries(n.stats)) {
+      const d = document.createElement('div');
+      d.innerHTML = `<span>${name} (${fmt(s.size)})</span><strong>|w| ${s.meanAbs.toFixed(4)}</strong>`;
+      ls.appendChild(d);
+    }
+    drawNet();
   }
 
   async function fetchNet(fen) {
@@ -680,113 +826,28 @@
     if (now - S.lastNetFetch < 2500) return;
     S.lastNetFetch = now;
     try {
-      const data = await api(`/api/net?fen=${encodeURIComponent(fen)}`);
-      S.net = data;
+      S.net = await api(`/api/net?fen=${encodeURIComponent(fen)}`);
       S.netFen = fen;
       renderNetPanel();
-    } catch (e) {
+    } catch {
       /* still */
-    }
-  }
-
-  function renderNetPanel() {
-    const n = S.net;
-    if (!n) return;
-    $('#netInfo').textContent = `Schritt ${fmt(n.steps)} · Lernrate ${n.lr}`;
-    $('#netParams').textContent = fmt(n.arch.params);
-    $('#netFen').textContent = S.netFen ? S.netFen.split(' ').slice(0, 2).join(' ') : '–';
-    $('#netValue').textContent = n.activation ? n.activation.value.toFixed(3) : '–';
-    $('#netInputs').textContent = n.activation ? `${n.activation.inputActive} von 773 aktiv` : '–';
-    const pl = $('#policyList');
-    pl.innerHTML = '';
-    if (n.activation) {
-      const rows = n.activation.policy.map((p) => {
-        const li = document.createElement('li');
-        li.textContent = `${p.move} · logit ${p.p.toFixed(2)}`;
-        return li;
-      });
-      rows.forEach((r) => pl.appendChild(r));
-    }
-    const ls = $('#layerStats');
-    ls.innerHTML = '';
-    for (const [name, s] of Object.entries(n.stats)) {
-      const d = document.createElement('div');
-      const a = document.createElement('span');
-      a.textContent = `${name} (${fmt(s.size)})`;
-      const b = document.createElement('strong');
-      b.textContent = `|w| ${s.meanAbs.toFixed(4)} · max ${s.maxAbs.toFixed(3)}`;
-      d.append(a, b);
-      ls.appendChild(d);
-    }
-    drawNet(S.state);
-  }
-
-  // ---------- Plan / Events / Versionen ----------
-  function renderPlan(t) {
-    const el = $('#plan');
-    el.innerHTML = '';
-    const entries = Object.entries(t.plan);
-    if (!entries.length) return;
-    const max = Math.max(...entries.map(([, v]) => v.share), 0.01);
-    for (const [name, v] of entries) {
-      const row = document.createElement('div');
-      row.className = 'plan-row';
-      const label = document.createElement('span');
-      label.textContent = name[0].toUpperCase() + name.slice(1);
-      const bar = document.createElement('div');
-      bar.className = 'plan-bar';
-      const fill = document.createElement('i');
-      fill.style.width = `${Math.round((v.share / max) * 100)}%`;
-      bar.appendChild(fill);
-      const need = document.createElement('span');
-      need.className = 'plan-need';
-      need.textContent = `${v.need} · ${v.count}`;
-      row.append(label, bar, need);
-      el.appendChild(row);
-    }
-  }
-
-  function renderEvents(t) {
-    const el = $('#events');
-    el.innerHTML = '';
-    for (const e of t.events) {
-      const d = document.createElement('div');
-      const strong = document.createElement('strong');
-      strong.textContent = e.type;
-      const time = document.createElement('span');
-      time.className = 't';
-      time.textContent = new Date(e.ts).toLocaleTimeString('de-DE');
-      d.append(strong, ` ${e.data.text || ''}`, time);
-      el.appendChild(d);
     }
   }
 
   function renderVersions(state) {
     const el = $('#versions');
     el.innerHTML = '';
-    const list = state.modelsList.filter((m) => m.role === 'version' || m.role === 'champion' || m.role === 'archived_champion' || m.role === 'current');
-    if (!list.length) {
-      const p = document.createElement('p');
-      p.className = 'muted';
-      p.textContent = 'Noch keine Versionen gespeichert.';
-      el.appendChild(p);
+    const rows = state.modelsList.filter((m) => m.role !== 'clone');
+    if (!rows.length) {
+      el.innerHTML = '<p class="note">Noch keine Versionen.</p>';
       return;
     }
-    for (const m of list) {
+    for (const m of rows.slice(0, 8)) {
       const row = document.createElement('div');
       row.className = 'version';
-      const name = document.createElement('strong');
-      name.textContent = m.name;
-      const id = document.createElement('span');
-      id.className = 'id';
-      id.textContent = m.id;
-      const steps = document.createElement('span');
-      steps.className = 'muted';
-      steps.textContent = m.meta.steps ? `Schritt ${m.meta.steps}` : m.role;
-      const spacer = document.createElement('span');
-      spacer.className = 'spacer';
+      row.innerHTML = `<strong>${m.name}</strong><span class="v-id">${m.id}</span><span class="muted">${m.meta.steps ? `Schritt ${m.meta.steps}` : m.role}</span><span class="spacer"></span>`;
       const btn = document.createElement('button');
-      btn.textContent = 'In V aktuell laden';
+      btn.textContent = 'Laden';
       btn.addEventListener('click', async () => {
         try {
           await api(`/api/models/${m.id}/restore`, { method: 'POST' });
@@ -795,32 +856,42 @@
           toast(e.message);
         }
       });
-      row.append(name, id, steps, spacer, btn);
+      row.appendChild(btn);
       el.appendChild(row);
     }
   }
 
-  function renderLab(state) {
-    renderChips(state);
-    renderMetrics(state.training);
-    renderBoards(state.training);
-    renderTournament(state.training);
-    renderHistory(state);
-    renderModels(state);
-    renderCharts(state);
-    renderPlan(state.training);
-    renderEvents(state.training);
-    renderVersions(state);
-    const fen = state.training.tournament
-      ? state.training.tournament.fen
-      : state.training.boards[0]
-        ? state.training.boards[0].fen
-        : null;
-    if (fen) fetchNet(fen);
-    else drawNet(state);
+  function renderEvents(t) {
+    const el = $('#events');
+    el.innerHTML = '';
+    for (const e of t.events.slice(0, 18)) {
+      const d = document.createElement('div');
+      d.innerHTML = `<strong>${e.type}</strong>${e.data.text || ''}`;
+      el.appendChild(d);
+    }
   }
 
-  // ---------- Modal ----------
+  function renderLab(state) {
+    const t = state.training;
+    renderHero(t);
+    renderMetrics(t);
+    renderPlan(t);
+    renderBoards(t);
+    renderCorrections(t);
+    renderTournament(t);
+    renderHistory(state);
+    renderLiveLog(t);
+    renderElo(state);
+    renderSnapshot(t);
+    renderWeaknesses(t);
+    renderVersions(state);
+    renderEvents(t);
+    const fen = t.tournament ? t.tournament.fen : t.boards[0] ? t.boards[0].fen : null;
+    if (fen) fetchNet(fen);
+    else drawNet();
+  }
+
+  // ---------------- Modal ----------------
   const modal = $('#modal');
   $('#modalClose').addEventListener('click', () => (modal.hidden = true));
   modal.addEventListener('click', (e) => {
@@ -828,29 +899,15 @@
   });
 
   function openBoardModal(b) {
-    $('#modalTitle').textContent = b.purpose;
-    renderBoard($('#modalBoard'), { fen: b.fen, lastMove: b.moves.length ? b.moves[b.moves.length - 1] : null, turn: b.turn, coords: true });
+    $('#modalTitle').textContent = b.purpose || 'Brett';
+    renderShell($('#modalShell'), { fen: b.fen, coords: true });
     const meta = $('#modalMeta');
-    meta.innerHTML = '';
-    const rows = [
-      ['Art', b.kind === 'practice' ? 'Übungsbrett' : b.kind === 'correction' ? 'Korrekturbrett' : 'Analysebrett'],
-      ['Züge', String(b.moveCount)],
-      ['Bewertung', fmt1(b.score / 100)],
-      ['Suchttiefe', String(b.depth)],
-      ['Modellversion', `Schritt ${b.modelVersion}`],
-      ['Dauer', duration(b.durationMs)],
-      ['Letzte Züge', b.moves.join(' ') || '–'],
-    ];
-    for (const [k, v] of rows) {
-      const d = document.createElement('div');
-      d.className = 'kv';
-      const a = document.createElement('span');
-      a.textContent = k;
-      const s = document.createElement('strong');
-      s.textContent = v;
-      d.append(a, s);
-      meta.appendChild(d);
-    }
+    meta.innerHTML = `
+      <div class="kv"><span>Züge</span><strong>${b.moveCount ?? 0}</strong></div>
+      <div class="kv"><span>Bewertung</span><strong>${((b.score || 0) / 100).toFixed(2)}</strong></div>
+      <div class="kv"><span>Suchtiefe</span><strong>${b.depth ?? '–'}</strong></div>
+      <div class="kv"><span>Modellversion</span><strong>v${b.modelVersion ?? '–'}</strong></div>
+      <div class="kv"><span>Dauer</span><strong>${duration(b.durationMs)}</strong></div>`;
     $('#modalNav').innerHTML = '';
     modal.hidden = false;
   }
@@ -858,15 +915,16 @@
   async function openGameModal(id) {
     try {
       const g = await api(`/api/games/${id}`);
-      $('#modalTitle').textContent = `Turnierpartie ${g.result || 'laufend'}`;
-      const frames = await api(`/api/games/${id}/frames`);
-      let idx = frames.frames.length - 1;
+      const { frames } = await api(`/api/games/${id}/frames`);
+      let idx = frames.length - 1;
       const draw = () => {
-        const f = frames.frames[Math.max(0, idx)];
-        renderBoard($('#modalBoard'), { fen: f.fen, lastMove: f.uci, turn: f.turn, coords: true });
-        $('#modalMeta').innerHTML = `<div class="kv"><span>Zug</span><strong>${f.ply} / ${frames.frames.length - 1}</strong></div>
+        const f = frames[Math.max(0, idx)];
+        renderShell($('#modalShell'), { fen: f.fen, lastMove: f.uci, turn: f.turn, coords: true });
+        $('#modalMeta').innerHTML = `
+          <div class="kv"><span>Zug</span><strong>${f.ply} / ${frames.length - 1}</strong></div>
           <div class="kv"><span>Ergebnis</span><strong>${g.result || '–'}</strong></div>
           <div class="kv"><span>Grund</span><strong>${g.reason || '–'}</strong></div>`;
+        $('#modalTitle').textContent = `Turnierpartie ${g.result || 'laufend'}`;
       };
       const nav = $('#modalNav');
       nav.innerHTML = '';
@@ -882,8 +940,8 @@
       };
       mk('⏮', () => (idx = 0));
       mk('◀', () => (idx = Math.max(0, idx - 1)));
-      mk('▶', () => (idx = Math.min(frames.frames.length - 1, idx + 1)));
-      mk('⏭', () => (idx = frames.frames.length - 1));
+      mk('▶', () => (idx = Math.min(frames.length - 1, idx + 1)));
+      mk('⏭', () => (idx = frames.length - 1));
       draw();
       modal.hidden = false;
     } catch (e) {
@@ -891,7 +949,7 @@
     }
   }
 
-  // ---------- Training ----------
+  // ---------------- Training ----------------
   $('#trainBtn').addEventListener('click', async () => {
     const running = S.state && S.state.training.running;
     $('#trainBtn').disabled = true;
@@ -910,25 +968,22 @@
     const b = document.createElement('div');
     b.id = 'noapi';
     b.className = 'card';
-    b.style.borderColor = '#b91c1c';
+    b.style.borderColor = '#6b2b2b';
     b.innerHTML =
-      '<strong>Kein Trainings-Backend erreichbar.</strong> Diese Oberfläche braucht den Node-Server ' +
-      '(<code>npm start</code>). Ein reines Static-Hosting (GitHub Pages, Cloudflare Assets) kann weder Partien ' +
-      'speichern noch trainieren – dort erscheint nur die Oberfläche.';
+      '<strong>Kein Trainings-Backend erreichbar.</strong> Diese Oberfläche braucht den Node-Server (<code>npm start</code>). Reines Static-Hosting kann weder Partien speichern noch trainieren.';
     $('main').prepend(b);
   }
 
   async function refresh() {
     try {
-      const state = await api('/api/state');
-      S.state = state;
-      renderLab(state);
-    } catch (e) {
+      S.state = await api('/api/state');
+      renderLab(S.state);
+      if (S.tab === 'play') renderSession();
+    } catch {
       showNoApiBanner();
     }
   }
 
-  // ---------- Live-Stream ----------
   function connectStream() {
     const es = new EventSource('/api/stream');
     es.onmessage = (ev) => {
@@ -948,15 +1003,15 @@
 
   window.addEventListener('resize', () => {
     if (S.state) {
-      drawNet(S.state);
-      renderCharts(S.state);
+      drawNet();
+      drawElo(S.state.elo.series || []);
     }
   });
 
-  // ---------- Start ----------
+  // ---------------- Start ----------------
   renderSession();
   refresh().then(() => {
     connectStream();
-    if (S.state && S.state.training.running) setTab('lab');
+    setTab('lab');
   });
 })();

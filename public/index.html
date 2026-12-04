@@ -3,175 +3,234 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#0b1220">
+<meta name="theme-color" content="#0a0d0d">
 <title>Chess Arena</title>
-<link rel="stylesheet" href="/styles.css">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>">
+<link rel="stylesheet" href="/styles.css?v=3">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90' fill='%232ee6a8'>♞</text></svg>">
 </head>
 <body>
 
-<header class="topbar">
-  <a class="brand" href="#">
-    <span class="brand-mark">♞</span>
-    <span>Chess&nbsp;Arena</span>
+<header class="appbar">
+  <a class="brand" href="#" id="brandHome">
+    <span class="brand-mark">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+        <path d="M2 13h3l2-7 3 12 3-16 3 14 2-3h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </span>
+    <span class="brand-name">Chess<span>Arena</span></span>
   </a>
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="play" role="tab">Gegen Bot spielen</button>
-    <button class="tab" data-tab="lab" role="tab">KI-Trainingslabor</button>
+  <nav class="appnav">
+    <button class="nav-icon active" data-tab="play" title="Gegen Bot spielen" aria-label="Gegen Bot spielen">
+      <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7 11h.01M10 11h.01M13 11h.01M16 11h.01M8 14h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+    <button class="nav-icon" data-tab="lab" title="Trainingslabor" aria-label="Trainingslabor">
+      <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 8a2 2 0 0 0 1.7 3h10.6A2 2 0 0 0 19 17l-5-8V3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M7.5 15h9" stroke="currentColor" stroke-width="1.8"/></svg>
+    </button>
   </nav>
-  <button class="icon-btn" id="themeBtn" title="Hell/Dunkel">◐</button>
 </header>
 
 <main>
 
-<!-- ================= SPIEL ================= -->
-<section class="view active" id="view-play">
-  <div class="play-grid">
-    <div class="card board-card">
-      <div class="board-wrap">
-        <div class="board" id="playBoard" aria-label="Schachbrett"></div>
-        <div class="board-overlay" id="promoOverlay" hidden>
-          <div class="promo-box">
-            <p>Umwandlung wählen</p>
-            <div class="promo-row" id="promoRow"></div>
-          </div>
-        </div>
-      </div>
-      <div class="board-tools">
-        <button class="btn" id="newGameBtn">Neue Partie</button>
-        <button class="btn ghost" id="undoBtn">Zug zurück</button>
-        <button class="btn ghost" id="flipBtn">Brett drehen</button>
+<!-- ============================ SPIEL ============================ -->
+<section class="view" id="view-play">
+  <div class="play-wrap">
+    <div class="play-main">
+      <div class="board-shell" id="playShell"></div>
+      <div class="play-statusbar">
+        <span class="status-dot" id="turnDot"></span>
+        <span class="status-text" id="playStatus">Arena Bot bereit.</span>
+        <button class="link-btn" id="resignBtn">Partie verlassen</button>
       </div>
     </div>
 
-    <aside class="play-side">
-      <div class="card">
-        <h2>Partie</h2>
-        <div class="setup">
-          <label>Stufe <strong id="levelLabel">6</strong></label>
-          <input type="range" id="levelRange" min="1" max="20" value="6">
-          <div class="seg" id="colorSeg">
-            <button data-color="w" class="active">Weiß</button>
-            <button data-color="b">Schwarz</button>
-            <button data-color="random">Zufall</button>
-          </div>
-          <button class="btn primary" id="startBtn">Partie starten</button>
+    <aside class="play-panel">
+      <div class="bot-head">
+        <div class="avatar">♞</div>
+        <div class="bot-meta">
+          <strong>Arena Bot</strong>
+          <span id="botSub">Stufe 6 · spielt Weiß</span>
         </div>
-        <div class="status-line" id="playStatus">Noch keine Partie gestartet.</div>
-        <div class="evalbar"><div class="evalfill" id="evalFill"></div><span id="evalText">0.0</span></div>
-        <div class="turn-line" id="turnLine"></div>
-        <div class="thinking" id="thinking" hidden>Bot rechnet …</div>
       </div>
-      <div class="card grow">
-        <h2>Zugliste</h2>
-        <ol class="movelist" id="moveList"></ol>
+
+      <div class="player-row" id="opponentRow">
+        <span class="player-name" id="oppName">Arena Bot</span>
+        <span class="player-eval" id="oppEval">0.0</span>
+      </div>
+
+      <div class="eval-track big"><i id="evalFill"></i></div>
+
+      <div class="moves-head">
+        <span>Züge</span>
+        <span class="moves-extra" id="movesExtra"></span>
+      </div>
+      <ol class="moves" id="moveList"></ol>
+
+      <div class="play-tools">
+        <button class="icon-btn" id="undoBtn" title="Zug zurück">↺</button>
+        <button class="icon-btn" id="flipBtn" title="Brett drehen">⇅</button>
+      </div>
+
+      <div class="gameover" id="gameOverCard" hidden>
+        <span class="over-eyebrow">PARTIE BEENDET</span>
+        <h2 id="overTitle">Schachmatt!</h2>
+        <p id="overSub">Dein Gegner hat gewonnen.</p>
+        <button class="btn primary wide" id="rematchBtn">⚔&nbsp; Revanche</button>
+        <button class="btn wide" id="sameBtn">Neues Spiel mit gleichen Einstellungen</button>
+        <button class="btn ghost wide" id="menuBtn">Zum Hauptmenü</button>
+      </div>
+
+      <div class="setup">
+        <div class="setup-row">
+          <span class="setup-label">Stufe</span>
+          <strong id="levelLabel">6</strong>
+        </div>
+        <input id="levelRange" type="range" min="1" max="20" value="6">
+        <div class="seg" id="colorSeg">
+          <button data-color="w" class="active">Weiß</button>
+          <button data-color="b">Schwarz</button>
+          <button data-color="random">Zufall</button>
+        </div>
+        <button class="btn primary wide" id="startBtn">Neue Partie</button>
       </div>
     </aside>
   </div>
-  <p class="fineprint">
-    Alle Züge werden serverseitig mit chess.js geprüft. Bot-Stufen 1–20 unterscheiden sich in Suchtiefe,
-    Zeitbudget und Fehlerquote; ab Stufe 8 bewertet zusätzlich das trainierte neuronale Netz.
-  </p>
+  <p class="footnote">Alle Züge prüft der Server mit chess.js. Stufen 1–20 unterscheiden sich in Suchtiefe, Zeitbudget und Fehlerquote; ab Stufe 8 bewertet zusätzlich das trainierte Netz.</p>
 </section>
 
-<!-- ================= LABOR ================= -->
-<section class="view" id="view-lab">
+<!-- ============================ LABOR ============================ -->
+<section class="view active" id="view-lab">
 
-  <div class="card lab-head">
-    <div class="lab-head-text">
-      <p class="eyebrow">Trainingslabor</p>
-      <h1>Empfohlenes Training</h1>
-      <p class="muted" id="labSub">Die Steuerung verteilt Übungs-, Korrektur- und Analysebretter selbst.</p>
+  <article class="card hero">
+    <div class="hero-status">
+      <span class="live-pill" id="trainPill"><i></i><span id="trainPillText">TRAINING AKTIV</span></span>
+      <span class="hero-tick" id="trainTick">Tick 0</span>
+      <span class="hero-calc" id="trainCalc"><i class="spinner"></i>rechnet</span>
     </div>
-    <button class="btn huge" id="trainBtn">EMPFOHLENES TRAINING STARTEN</button>
-  </div>
+    <h1>KI-Trainingslabor</h1>
+    <p class="lead" id="labLead">
+      Die Steuerung verteilt Übungs-, Korrektur- und Analysebretter selbst, trainiert das neuronale Netz mit
+      echten Gradientenschritten und lässt parallel das Turnier laufen. Du kannst das Labor jederzeit verlassen
+      und gegen den Bot spielen – das Training läuft serverseitig weiter.
+    </p>
+    <button class="train-btn" id="trainBtn">
+      <span class="btn-square" id="trainBtnIcon">■</span>
+      <span id="trainBtnText">TRAINING STOPPEN</span>
+    </button>
+    <div class="hero-progress"><i id="heroProgress"></i></div>
+    <div class="model-grid" id="modelGrid"></div>
+  </article>
 
-  <div class="chips" id="statusChips"></div>
+  <div class="metric-grid" id="metrics"></div>
 
-  <div class="metrics" id="metrics"></div>
+  <article class="card">
+    <div class="card-title"><span class="title-ico">▤</span>Trainingsplan der Steuerung</div>
+    <div class="plan-bar" id="planBar"><i class="seg-practice"></i><i class="seg-correction"></i><i class="seg-analysis"></i></div>
+    <div class="plan-cols" id="planCols"></div>
+    <ul class="insights" id="insights"></ul>
+    <div class="chips" id="planChips"></div>
+    <div class="buffer-row"><span>Replay Buffer</span><strong id="bufferRow">0 / 50.000</strong></div>
+  </article>
 
-  <div class="card">
-    <div class="card-head">
-      <h2>Aktive Bretter</h2>
-      <span class="muted" id="boardsInfo"></span>
+  <section class="section">
+    <div class="section-head"><h2>Übungs- und Analysebretter</h2><span id="boardsCount">0 aktiv</span></div>
+    <div class="board-grid" id="boards"></div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>Korrekturbretter</h2><span id="correctionsCount">0 offen</span></div>
+    <div class="corrections" id="corrections"></div>
+  </section>
+
+  <article class="card tournament">
+    <div class="card-title"><span class="title-ico">♛</span>V0 GEGEN V AKTUELL KLON</div>
+    <div class="parallel"><i class="dot"></i>TRAINING LÄUFT PARALLEL</div>
+    <div class="side-labels">
+      <span class="side-tag white" id="whiteLabel">Weiß: –</span>
+      <span class="side-tag black" id="blackLabel">Schwarz: –</span>
     </div>
-    <div class="boards" id="boards"></div>
-  </div>
-
-  <div class="card">
-    <div class="card-head">
-      <h2>V0 gegen V aktuell Klon</h2>
-      <span class="badge" id="tourState">–</span>
+    <div class="board-shell tour-shell" id="tourShell"></div>
+    <div class="eval-line">
+      <span id="tourEval">0.0</span>
+      <div class="eval-track"><i id="tourEvalFill"></i></div>
     </div>
-    <div class="tour-grid">
-      <div class="board-wrap small">
-        <div class="board" id="tourBoard"></div>
-      </div>
-      <div class="tour-info">
-        <div class="kv"><span>Zug</span><strong id="tourPly">0</strong></div>
-        <div class="kv"><span>Bewertung</span><strong id="tourEval">0</strong></div>
-        <div class="kv"><span>Dauer</span><strong id="tourTime">0 s</strong></div>
-        <div class="kv"><span>Klon-Version</span><strong id="tourVersion">–</strong></div>
-        <div class="kv"><span>Letzte Züge</span><strong id="tourMoves">–</strong></div>
-        <p class="fineprint">
-          V0 ist eingefroren. Der Klon ist ein Snapshot von V aktuell und ändert sich während der Partie nicht.
-          Das Training läuft parallel weiter.
-        </p>
-      </div>
+    <div class="tour-meta"><span id="tourMoveNo">Zug 0 · 0 Halbzüge</span><span id="tourDuration">0 s</span></div>
+    <div class="tour-tiles">
+      <div class="tile"><span>KLON-VERSION</span><strong id="cloneVersion">–</strong></div>
+      <div class="tile"><span>ERGEBNIS</span><strong id="tourResult">läuft</strong></div>
     </div>
-    <h3 class="sub">Turnierhistorie</h3>
+    <ol class="tour-moves" id="tourMoves"></ol>
+    <div class="section-head sub"><h2>Turnierhistorie</h2></div>
     <div class="history" id="tourHistory"></div>
-  </div>
+  </article>
 
-  <div class="two-col">
-    <div class="card">
-      <div class="card-head"><h2>Modelle &amp; Elo</h2><span class="muted" id="eloHint"></span></div>
-      <div class="models" id="models"></div>
-      <canvas class="chart" id="eloChart" height="180"></canvas>
-    </div>
-    <div class="card">
-      <div class="card-head"><h2>Lernkurve</h2><span class="muted" id="lossInfo"></span></div>
-      <canvas class="chart" id="lossChart" height="180"></canvas>
-      <div class="kv"><span>Positionen im Replay-Buffer</span><strong id="bufferSize">0</strong></div>
-      <div class="kv"><span>Trainingsschritte</span><strong id="stepCount">0</strong></div>
-    </div>
-  </div>
+  <article class="card">
+    <div class="card-title between"><span><span class="title-ico">▤</span>LIVE-VERLAUF</span><span class="mini-live" id="liveState"><i class="dot"></i>LÄUFT</span></div>
+    <div class="log" id="liveLog"></div>
+    <p class="note">Jede Zeile ist ein echter Rechenschritt: Positionen erzeugt, Adam-Schritte gerechnet, Verlust gemessen.</p>
+  </article>
 
-  <div class="card">
-    <div class="card-head">
-      <h2>Neuronales Netz</h2>
-      <span class="muted" id="netInfo">–</span>
-    </div>
+  <article class="card">
+    <div class="card-title between"><span>GESCHÄTZTE ELO (TRAINING-KI)</span><span class="pill solid" id="eloConfidence">vorläufig</span></div>
+    <div class="elo-big"><strong id="eloValue">–</strong><span id="eloRd">± –</span></div>
+    <div class="stat4" id="eloStats"></div>
+    <canvas id="eloChart" height="150"></canvas>
+    <div class="kv"><span>ELO V0 (Anker)</span><strong id="eloV0">–</strong></div>
+    <div class="kv"><span>ELO Champion</span><strong id="eloChampion">–</strong></div>
+    <div class="kv"><span>Champion-Modell</span><strong id="eloChampionModel">–</strong></div>
+    <div class="kv"><span>Letzte Änderung</span><strong id="eloLast">–</strong></div>
+    <p class="note">Nur echte Turnierergebnisse fließen ein. Unter 10 Partien gilt der Wert als vorläufig.</p>
+  </article>
+
+  <article class="card">
+    <div class="card-title">NÄCHSTER KLON-SNAPSHOT</div>
+    <div class="progress"><i id="snapshotFill"></i></div>
+    <div class="kv"><span id="snapshotText">0 s Trainingszeit</span><strong>300 s</strong></div>
+    <p class="note">Der Klon bleibt während einer Partie eingefroren. Nach Partieende wird erst bei mindestens 5 Minuten Trainingsfortschritt neu übertragen.</p>
+  </article>
+
+  <article class="card">
+    <div class="card-title">ERKANNTE SCHWÄCHEN</div>
+    <div class="weak" id="weaknesses"></div>
+    <p class="note" id="weakFootnote"></p>
+  </article>
+
+  <article class="card">
+    <div class="card-title">PLATTFORMGRENZEN (OFFEN)</div>
+    <ul class="limits">
+      <li>Das Training läuft im Node-Prozess auf dem Server weiter, auch wenn du diesen Browser-Tab schließt.</li>
+      <li>Auf Cloudflare Workers oder GitHub Pages läuft es nicht – dort fehlen CPU-Zeit, Dateisystem und Hintergrundprozesse.</li>
+      <li>Der Server rechnet in einem Prozess; Brettanzahl und Tickdauer passen sich der gemessenen Last an.</li>
+      <li>Die Elo-Werte sind Schätzungen aus wenigen Partien, kein DWZ-/FIDE-Vergleich.</li>
+      <li>CPU- und RAM-Werte sind echte Messwerte des Hosts, nicht deines Geräts.</li>
+    </ul>
+  </article>
+
+  <article class="card">
+    <div class="card-title between"><span>NEURONALES NETZ</span><span class="muted" id="netInfo">–</span></div>
     <div class="net-grid">
-      <canvas id="netCanvas" height="260"></canvas>
-      <div class="net-detail">
+      <canvas id="netCanvas" height="240"></canvas>
+      <div class="net-side">
         <div class="kv"><span>Parameter</span><strong id="netParams">–</strong></div>
-        <div class="kv"><span>Aktuelle Vorschau</span><strong id="netFen">–</strong></div>
         <div class="kv"><span>Value-Ausgabe</span><strong id="netValue">–</strong></div>
         <div class="kv"><span>Aktive Eingaben</span><strong id="netInputs">–</strong></div>
-        <h3 class="sub">Top-Züge (Policy, echte Logits)</h3>
+        <div class="kv"><span>Vorschau-Stellung</span><strong id="netFen">–</strong></div>
+        <div class="mini-title">Top-Züge (Policy-Logits)</div>
         <ol class="policy-list" id="policyList"></ol>
-        <h3 class="sub">Schichtstatistik</h3>
+        <div class="mini-title">Schichten</div>
         <div class="layerstats" id="layerStats"></div>
       </div>
     </div>
-  </div>
+  </article>
 
-  <div class="two-col">
-    <div class="card">
-      <h2>Trainingsplan</h2>
-      <div class="plan" id="plan"></div>
-    </div>
-    <div class="card">
-      <h2>Ereignisse</h2>
-      <div class="events" id="events"></div>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="card-head"><h2>Modellversionen</h2><span class="muted">Rollback lädt die Gewichte in V aktuell</span></div>
+  <article class="card">
+    <div class="card-title between"><span>MODELLVERSIONEN</span><span class="muted">Rollback lädt Gewichte in V aktuell</span></div>
     <div class="versions" id="versions"></div>
-  </div>
+  </article>
+
+  <article class="card">
+    <div class="card-title between"><span>EREIGNISSE</span><span class="muted">echte Serverlogs</span></div>
+    <div class="events" id="events"></div>
+  </article>
 
 </section>
 </main>
@@ -182,7 +241,7 @@
       <h3 id="modalTitle">Brett</h3>
       <button class="icon-btn" id="modalClose">✕</button>
     </div>
-    <div class="board" id="modalBoard"></div>
+    <div class="board-shell" id="modalShell"></div>
     <div class="modal-meta" id="modalMeta"></div>
     <div class="modal-nav" id="modalNav"></div>
   </div>
@@ -190,6 +249,6 @@
 
 <div class="toast" id="toast" hidden></div>
 
-<script src="/app.js"></script>
+<script src="/app.js?v=3"></script>
 </body>
 </html>

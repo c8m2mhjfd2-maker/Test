@@ -6,6 +6,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { Board, uci, policyIndex, typeOf, WHITE, BLACK, PAWN, QUEEN, ROOK, BISHOP, KNIGHT, PIECE_VALUE } from './fastchess.mjs';
 import { Searcher, levelConfig, evaluateBoard, MATE } from './engine.mjs';
+import { movesToSan, sanOf } from './san.mjs';
 import { Net, encodeFen, PARAM_COUNT } from './net.mjs';
 import {
   db,
@@ -124,6 +125,12 @@ export class Trainer {
     this.baseSearcher = new Searcher();
     this.cloneSearcher = new Searcher();
     this.lastSavedParamsAt = 0;
+    this.tickNo = 0;
+    this.sanCache = null;
+    this.correctionSanCache = new Map();
+    this.lastBatch = { ms: 0, positions: 0, ts: 0 };
+    this.positionsSinceStep = 0;
+    this.cloneSnapshotAt = 0;
   }
 
   // ---------- Modelle ----------
@@ -246,15 +253,23 @@ export class Trainer {
     for (let i = 0; i < this.boardTarget; i++) this.spawnBoard(this.pickKind());
   }
 
-  pickKind() {
+  /** Verteilung der Bretter aus der tatsächlichen Fehlerlage. */
+  planShares() {
     const plan = this.learningPlan();
-    const need = Object.entries(plan).sort((a, b) => b[1].score - a[1].score);
-    const top = need[0][0];
+    const taktik = plan.taktik ? plan.taktik.share : 0;
+    const correction = Math.min(0.45, 0.08 + taktik * 0.7);
+    const practice = (1 - correction) * 0.65;
+    const analysis = Math.max(0.12, 1 - correction - practice);
+    const sum = correction + practice + analysis;
+    return { practice: practice / sum, correction: correction / sum, analysis: analysis / sum };
+  }
+
+  pickKind() {
+    const s = this.planShares();
     const r = Math.random();
-    if (top === 'taktik' && r < 0.45) return 'correction';
-    if (r < 0.4) return 'practice';
-    if (r < 0.7) return 'analysis';
-    return 'practice';
+    if (r < s.correction) return 'correction';
+    if (r < s.correction + s.practice) return 'practice';
+    return 'analysis';
   }
 
   randomStartBoard(kind) {
@@ -360,8 +375,8 @@ export class Trainer {
     if (b.kind === 'practice' && b.moves.length % 7 === 0) {
       const judgeCfg = { ...levelConfig(10), depth: 3, timeMs: 110 };
       const j = this.baseSearcher.judge(beforeFen, res.uci, judgeCfg);
-      if (j && j.loss > 150) {
-        this.saveCorrection(beforeFen, res.uci, j.best, j.loss, b.modelVersion);
+      if (j && j.best !== res.uci && j.loss > 150) {
+        this.saveCorrection(beforeFen, res.uci, j.best, Math.min(j.loss, 1500), b.modelVersion);
       }
     }
 
@@ -403,6 +418,7 @@ export class Trainer {
     if (this.buffer.length > 50000) this.buffer.shift();
     this.bufferFlush.push(entry);
     this.stats.positions++;
+    this.positionsSinceStep++;
     if (this.bufferFlush.length >= 60) this.flushPositions();
   }
 
@@ -435,6 +451,7 @@ export class Trainer {
   }
 
   saveCorrection(fen, played, best, loss, version) {
+    loss = Math.min(loss, 1500);
     const b = new Board(fen);
     const moveInt = b.legalMoves().find((m) => uci(m) === played);
     const phaseMove = moveInt || 0;
@@ -474,10 +491,23 @@ export class Trainer {
     }
     if (!batch.length) return null;
     const lr = 0.0015 * Math.pow(0.9995, this.stats.steps);
+    const start = now();
     const res = this.net.trainBatch(batch, Math.max(0.0002, lr));
+    const ms = now() - start;
     this.stats.steps++;
     this.stepsSinceSnapshot++;
-    this.loss.push({ step: this.stats.steps, ...res, ts: now() });
+    const entry = {
+      step: this.stats.steps,
+      ...res,
+      positions: this.positionsSinceStep,
+      cumulative: this.stats.positions,
+      batch: batch.length,
+      ms,
+      ts: now(),
+    };
+    this.positionsSinceStep = 0;
+    this.lastBatch = { ms, positions: entry.positions, batch: batch.length, ts: entry.ts };
+    this.loss.push(entry);
     if (this.loss.length > 120) this.loss.shift();
     if (this.stats.steps % 200 === 0) {
       addEvent('train', { text: `Trainingsschritt ${this.stats.steps}, Loss ${res.loss.toFixed(4)}` });
@@ -575,9 +605,13 @@ export class Trainer {
       ply: 0,
       lastMove: null,
       version: frozen.steps || 0,
+      startFen: b.toFen(),
+      // Farben wechseln pro Partie (faire Vergleichsserie, siehe Validierung).
+      cloneWhite: this.stats.tournamentGames % 2 === 1,
     };
     this.cloneSearcher.setNet(frozen);
     this.tournament = t;
+    this.cloneSnapshotAt = now();
     saveGame({
       id: gameId,
       kind: 'tournament',
@@ -586,9 +620,11 @@ export class Trainer {
       start_fen: b.toFen(),
       moves: [],
       created_at: t.startedAt,
-      meta: { cloneSteps: this.stats.steps },
+      meta: { cloneSteps: this.stats.steps, cloneWhite: t.cloneWhite },
     });
-    addEvent('tournament', { text: 'Neue Turnierpartie V0 gegen V aktuell Klon' });
+    addEvent('tournament', {
+      text: `Neue Turnierpartie – Klon spielt ${t.cloneWhite ? 'Weiß' : 'Schwarz'}`,
+    });
   }
 
   advanceTournament() {
@@ -606,7 +642,7 @@ export class Trainer {
     // Turnier läuft sichtbar, aber gedrosselt, damit die Trainingsbretter nicht blockieren.
     if (now() - (this.lastTournamentMove || 0) < 550) return;
     this.lastTournamentMove = now();
-    const isCloneTurn = t.board.turn === BLACK; // Klon spielt Schwarz, V0 Weiß
+    const isCloneTurn = (t.board.turn === WHITE) === t.cloneWhite;
     const cfg = { ...levelConfig(9), depth: 3, timeMs: 60, noise: 0, blunder: 0, useNet: isCloneTurn };
     const searcher = isCloneTurn ? this.cloneSearcher : this.baseSearcher;
     const res = searcher.search(t.board.toFen(), cfg, { timeMs: 60 });
@@ -620,7 +656,7 @@ export class Trainer {
     t.ply++;
     t.lastMove = res.uci;
     this.stats.moves++;
-    updateGame(t.id, { moves: t.moves, meta: { cloneSteps: t.version, score: t.score } });
+    updateGame(t.id, { moves: t.moves, meta: { cloneSteps: t.version, score: t.score, cloneWhite: t.cloneWhite } });
   }
 
   finishTournament(status) {
@@ -632,7 +668,7 @@ export class Trainer {
       result,
       reason: status,
       finished_at: now(),
-      meta: { cloneSteps: t.version, score: t.score, plies: t.ply },
+      meta: { cloneSteps: t.version, score: t.score, plies: t.ply, cloneWhite: t.cloneWhite },
     });
     this.stats.tournamentGames++;
 
@@ -665,7 +701,7 @@ export class Trainer {
     this.checkChampion(result);
 
     // Nächste Partie erst mit neuem Snapshot, wenn seit dem letzten genug Training lief.
-    const trained = now() - this.lastSnapshotAt;
+    const trained = now() - (this.cloneSnapshotAt || this.lastSnapshotAt);
     if (trained >= 5 * 60 * 1000 || this.stepsSinceSnapshot >= this.snapshotEverySteps) {
       const cloneModel = modelByRole('clone');
       if (cloneModel) db.prepare('DELETE FROM models WHERE id=?').run(cloneModel.id);
@@ -713,7 +749,9 @@ export class Trainer {
 
   // ---------- Analyse / Plan ----------
   learningPlan() {
-    const rows = db.prepare('SELECT phase, COUNT(*) AS n, AVG(loss_cp) AS avg FROM corrections GROUP BY phase').all();
+    const rows = db
+      .prepare("SELECT phase, COUNT(*) AS n, AVG(MIN(loss_cp,1500)) AS avg FROM corrections WHERE played != best GROUP BY phase")
+      .all();
     const total = rows.reduce((a, r) => a + r.n, 0) || 1;
     const base = {
       taktik: 0,
@@ -757,6 +795,7 @@ export class Trainer {
   // ---------- Schleife ----------
   tick() {
     if (!this.running) return;
+    this.tickNo++;
     const t0 = now();
     const budget = 55;
 
@@ -878,6 +917,64 @@ export class Trainer {
     const v0 = modelByRole('v0');
     const eloSeries = stmt.eloSeries.all().reverse();
     const t = this.tournament;
+
+    const shares = this.planShares();
+    const planned = {
+      practice: Math.round(this.boardTarget * shares.practice),
+      correction: Math.round(this.boardTarget * shares.correction),
+    };
+    planned.analysis = Math.max(0, this.boardTarget - planned.practice - planned.correction);
+    const actual = { practice: 0, correction: 0, analysis: 0 };
+    for (const b of this.boards) actual[b.kind] = (actual[b.kind] || 0) + 1;
+
+    const plan = this.learningPlan();
+    const weaknesses = Object.entries(plan)
+      .map(([key, v]) => ({
+        key,
+        count: v.count,
+        share: Number(v.share.toFixed(3)),
+        avgLoss: v.avgLoss,
+        need: v.count === 0 ? 'offen' : v.need,
+      }))
+      .sort((a, b) => b.share - a.share);
+    const corrStats = stmt.correctionStats.get();
+    const corrections = stmt.recentCorrections.all(20).map((r) => {
+      let san = this.correctionSanCache.get(r.id);
+      if (!san) {
+        san = { played: sanOf(r.fen, r.played), best: sanOf(r.fen, r.best) };
+        if (this.correctionSanCache.size > 300) this.correctionSanCache.clear();
+        this.correctionSanCache.set(r.id, san);
+      }
+      return {
+        id: r.id,
+        fen: r.fen,
+        phase: r.phase,
+        loss: Math.round(r.loss_cp),
+        played: san.played,
+        best: san.best,
+        status: r.fixed === 1 ? 'behoben' : r.fixed === 0 ? 'geprüft' : 'offen',
+        ts: r.created_at,
+      };
+    });
+
+    let tourSans = [];
+    if (t) {
+      if (!this.sanCache || this.sanCache.id !== t.id || this.sanCache.plies !== t.moves.length) {
+        this.sanCache = { id: t.id, plies: t.moves.length, sans: movesToSan(t.startFen, t.moves) };
+      }
+      tourSans = this.sanCache.sans;
+    }
+    const lastEloChange =
+      eloSeries.length >= 2
+        ? Number((eloSeries[eloSeries.length - 1].elo - eloSeries[eloSeries.length - 2].elo).toFixed(1))
+        : null;
+    const snapshotLeftSec = Math.max(0, Math.round(300 - (now() - (this.cloneSnapshotAt || now())) / 1000));
+    const taktikShare = plan.taktik ? plan.taktik.share : 0;
+    const insights = [];
+    if (taktikShare >= 0.5) insights.push(`${Math.round(taktikShare * 100)} % der Fehler sind taktisch → mehr Korrekturbretter.`);
+    if (this.stats.steps < 500) insights.push('Frühe Trainingsphase: mehr Vielfalt über Übungsbretter.');
+    insights.push(`${actual.practice} Übungsbretter laufen (Ziel ${planned.practice}).`);
+
     return {
       training: {
         running: this.running,
@@ -900,12 +997,18 @@ export class Trainer {
           ? {
               id: t.id,
               fen: t.board.toFen(),
-              moves: t.moves.slice(-16),
+              moves: tourSans.slice(-16),
+              allMoves: tourSans,
               moveCount: t.ply,
+              moveNo: Math.ceil(t.ply / 2),
               turn: t.board.turn === WHITE ? 'w' : 'b',
               score: t.score,
+              scoreWhite: t.board.turn === WHITE ? t.score : -t.score,
               lastMove: t.lastMove,
               cloneVersion: t.version,
+              cloneWhite: t.cloneWhite,
+              whiteLabel: t.cloneWhite ? `Klon v${t.version}-klon` : 'V0',
+              blackLabel: t.cloneWhite ? 'V0' : `Klon v${t.version}-klon`,
               durationMs: now() - t.startedAt,
               finished: Boolean(t.result),
             }
@@ -916,7 +1019,12 @@ export class Trainer {
           currentRd: current ? Number(current.rd.toFixed(0)) : null,
           bufferSize: this.buffer.length,
         },
-        plan: this.learningPlan(),
+        plan,
+        planDetail: { planned, actual, insights, weaknesses, correctionStats: { count: corrStats.n, avgLoss: Math.round(corrStats.avg || 0) } },
+        corrections,
+        tick: this.tickNo,
+        batch: this.lastBatch,
+        snapshotLeftSec,
         loss: this.loss.slice(-40),
         benchmark: this.benchmarkCache || null,
         system: {
@@ -941,15 +1049,26 @@ export class Trainer {
               losses: current.losses,
               draws: current.draws,
               steps: current.meta.steps || 0,
+              label: `v${current.meta.steps || 0}`,
             }
           : null,
         champion: champion
           ? { id: champion.id, name: champion.name, kind: champion.kind, elo: champion.elo, rd: champion.rd, meta: champion.meta }
           : null,
-        clone: cloneModel ? { id: cloneModel.id, steps: cloneModel.meta.steps || 0, createdAt: cloneModel.created_at } : null,
+        clone: cloneModel
+          ? {
+              id: cloneModel.id,
+              steps: cloneModel.meta.steps || 0,
+              createdAt: cloneModel.created_at,
+              label: `v${cloneModel.meta.steps || 0}-klon`,
+            }
+          : null,
       },
       elo: {
         series: eloSeries.map((r) => ({ ts: r.ts, elo: r.elo, rd: r.rd, games: r.games })),
+        lastChange: lastEloChange,
+        v0Elo: v0 ? v0.elo : null,
+        championModel: champion ? (champion.kind === 'classical' ? 'V0' : champion.name) : null,
       },
       tournamentHistory: listGames('tournament', 12),
       recentTrainingGames: listGames('training', 8),

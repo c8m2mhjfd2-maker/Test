@@ -229,8 +229,10 @@ export const stmt = {
   insertCorrection: db.prepare(
     'INSERT OR IGNORE INTO corrections(fen,played,best,loss_cp,phase,model_id,created_at) VALUES(?,?,?,?,?,?,?)',
   ),
-  countCorrections: db.prepare('SELECT COUNT(*) AS n FROM corrections WHERE fixed IS NULL'),
-  sampleCorrections: db.prepare('SELECT * FROM corrections ORDER BY RANDOM() LIMIT ?'),
+  countCorrections: db.prepare("SELECT COUNT(*) AS n FROM corrections WHERE fixed IS NULL AND played != best"),
+  sampleCorrections: db.prepare("SELECT * FROM corrections WHERE played != best AND fixed IS NULL ORDER BY RANDOM() LIMIT ?"),
+  recentCorrections: db.prepare("SELECT * FROM corrections WHERE played != best ORDER BY created_at DESC LIMIT ?"),
+  correctionStats: db.prepare("SELECT COUNT(*) AS n, AVG(MIN(loss_cp,1500)) AS avg FROM corrections WHERE played != best"),
   markCorrection: db.prepare('UPDATE corrections SET retested=1,fixed=? WHERE id=?'),
   addElo: db.prepare('INSERT INTO elo_history(model_id,ts,elo,rd,games) VALUES(?,?,?,?,?)'),
   eloSeries: db.prepare('SELECT * FROM elo_history ORDER BY id DESC LIMIT 120'),
