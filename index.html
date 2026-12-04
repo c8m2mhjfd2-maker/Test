@@ -145,7 +145,12 @@ function displayMessages() {
     messages.forEach(msg => {
         const div = document.createElement("div");
         div.className = "message";
-        div.innerHTML = "<b>" + msg.name + ":</b> " + msg.text;
+
+        const author = document.createElement("b");
+        author.textContent = msg.name + ":";
+
+        div.appendChild(author);
+        div.appendChild(document.createTextNode(" " + msg.text));
         chatBox.appendChild(div);
     });
 
@@ -153,10 +158,10 @@ function displayMessages() {
 }
 
 function sendMessage() {
-    const name = document.getElementById("name").value;
-    const text = document.getElementById("message").value;
+    const name = document.getElementById("name").value.trim();
+    const text = document.getElementById("message").value.trim();
 
-    if(name.trim() === "" || text.trim() === "") return;
+    if(name === "" || text === "") return;
 
     messages.push({
         name: name,
