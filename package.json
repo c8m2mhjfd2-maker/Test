@@ -1,12 +1,18 @@
 {
-  "name": "schach-arena",
-  "version": "0.1.0",
+  "name": "chess-arena",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "description": "Chess Arena – Schachplattform mit Bot, Trainingslabor und echtem neuronalen Training",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "check": "wrangler deploy --dry-run --outdir=.wrangler/dry-run"
+    "start": "node server/index.mjs",
+    "dev": "node --watch server/index.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "wrangler deploy --dry-run --outdir=.wrangler/dry-run",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "chess.js": "^1.4.0"
   },
   "devDependencies": {
     "wrangler": "^4"

@@ -2,89 +2,194 @@
 <html lang="de">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Schach Arena</title>
-<meta name="description" content="Schach Arena – Partien, Rangliste und Analysen an einem Ort.">
-<link rel="stylesheet" href="styles.css">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<title>Chess Arena</title>
+<link rel="stylesheet" href="/styles.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>">
 </head>
 <body>
 
-<header class="site-header">
-    <a class="brand" href="#top">
-        <span class="brand-mark">♞</span>
-        <span>Schach&nbsp;Arena</span>
-    </a>
-    <nav>
-        <a href="#arena">Arena</a>
-        <a href="#technik">Technik</a>
-        <a href="#api">API</a>
-    </nav>
+<header class="topbar">
+  <a class="brand" href="#">
+    <span class="brand-mark">♞</span>
+    <span>Chess&nbsp;Arena</span>
+  </a>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="play" role="tab">Gegen Bot spielen</button>
+    <button class="tab" data-tab="lab" role="tab">KI-Trainingslabor</button>
+  </nav>
+  <button class="icon-btn" id="themeBtn" title="Hell/Dunkel">◐</button>
 </header>
 
-<main id="top">
+<main>
 
-    <section class="hero" id="arena">
-        <div class="hero-text">
-            <p class="eyebrow">Neu aufgebaut</p>
-            <h1>Schach Arena</h1>
-            <p class="lead">
-                Ein Ort für Partien, Ranglisten und Analysen. Die Seite läuft auf
-                Cloudflare Workers, die Daten liegen in D1, Dateien in R2.
-            </p>
-            <p class="hint">
-                Diese Startseite ist der Platzhalter für das neue Projekt – Inhalte
-                und Funktionen kommen als Nächstes dazu.
-            </p>
+<!-- ================= SPIEL ================= -->
+<section class="view active" id="view-play">
+  <div class="play-grid">
+    <div class="card board-card">
+      <div class="board-wrap">
+        <div class="board" id="playBoard" aria-label="Schachbrett"></div>
+        <div class="board-overlay" id="promoOverlay" hidden>
+          <div class="promo-box">
+            <p>Umwandlung wählen</p>
+            <div class="promo-row" id="promoRow"></div>
+          </div>
         </div>
+      </div>
+      <div class="board-tools">
+        <button class="btn" id="newGameBtn">Neue Partie</button>
+        <button class="btn ghost" id="undoBtn">Zug zurück</button>
+        <button class="btn ghost" id="flipBtn">Brett drehen</button>
+      </div>
+    </div>
 
-        <div class="board-wrap" aria-hidden="true">
-            <div class="board">
-                <span class="piece black" style="--file: 0; --rank: 0">♜</span>
-                <span class="piece black" style="--file: 5; --rank: 0">♞</span>
-                <span class="piece black" style="--file: 3; --rank: 1">♟</span>
-                <span class="piece white" style="--file: 2; --rank: 3">♙</span>
-                <span class="piece white" style="--file: 6; --rank: 5">♘</span>
-                <span class="piece white" style="--file: 4; --rank: 7">♔</span>
-            </div>
+    <aside class="play-side">
+      <div class="card">
+        <h2>Partie</h2>
+        <div class="setup">
+          <label>Stufe <strong id="levelLabel">6</strong></label>
+          <input type="range" id="levelRange" min="1" max="20" value="6">
+          <div class="seg" id="colorSeg">
+            <button data-color="w" class="active">Weiß</button>
+            <button data-color="b">Schwarz</button>
+            <button data-color="random">Zufall</button>
+          </div>
+          <button class="btn primary" id="startBtn">Partie starten</button>
         </div>
-    </section>
+        <div class="status-line" id="playStatus">Noch keine Partie gestartet.</div>
+        <div class="evalbar"><div class="evalfill" id="evalFill"></div><span id="evalText">0.0</span></div>
+        <div class="turn-line" id="turnLine"></div>
+        <div class="thinking" id="thinking" hidden>Bot rechnet …</div>
+      </div>
+      <div class="card grow">
+        <h2>Zugliste</h2>
+        <ol class="movelist" id="moveList"></ol>
+      </div>
+    </aside>
+  </div>
+  <p class="fineprint">
+    Alle Züge werden serverseitig mit chess.js geprüft. Bot-Stufen 1–20 unterscheiden sich in Suchtiefe,
+    Zeitbudget und Fehlerquote; ab Stufe 8 bewertet zusätzlich das trainierte neuronale Netz.
+  </p>
+</section>
 
-    <section class="cards">
-        <article>
-            <h2>Partien</h2>
-            <p>Platz für laufende und abgeschlossene Partien mit Datum und Ergebnis.</p>
-        </article>
-        <article>
-            <h2>Rangliste</h2>
-            <p>Punkte und Platzierungen der Spielerinnen und Spieler auf einen Blick.</p>
-        </article>
-        <article>
-            <h2>Analysen</h2>
-            <p>Stellungen kommentieren, Zugfolgen festhalten und später nachlesen.</p>
-        </article>
-    </section>
+<!-- ================= LABOR ================= -->
+<section class="view" id="view-lab">
 
-    <section id="technik">
-        <h2>Technik</h2>
-        <ul class="stack">
-            <li><strong>Frontend:</strong> statische Seite in <code>public/</code> – läuft auf GitHub Pages und auf Cloudflare.</li>
-            <li><strong>Backend:</strong> Cloudflare Worker in <code>src/index.js</code>.</li>
-            <li><strong>Datenbank:</strong> D1 über das Binding <code>DB</code>.</li>
-            <li><strong>Dateien:</strong> R2 über das Binding <code>FILES</code>.</li>
-        </ul>
-    </section>
+  <div class="card lab-head">
+    <div class="lab-head-text">
+      <p class="eyebrow">Trainingslabor</p>
+      <h1>Empfohlenes Training</h1>
+      <p class="muted" id="labSub">Die Steuerung verteilt Übungs-, Korrektur- und Analysebretter selbst.</p>
+    </div>
+    <button class="btn huge" id="trainBtn">EMPFOHLENES TRAINING STARTEN</button>
+  </div>
 
-    <section id="api">
-        <h2>API</h2>
-        <p>Der Worker beantwortet <code>GET /api</code> mit einer Übersicht und <code>/api/health</code> mit dem Status von Datenbank und Bucket.</p>
-        <p class="hint">Datenbank und Bucket legt Cloudflare beim ersten Deploy automatisch an.</p>
-    </section>
+  <div class="chips" id="statusChips"></div>
 
+  <div class="metrics" id="metrics"></div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>Aktive Bretter</h2>
+      <span class="muted" id="boardsInfo"></span>
+    </div>
+    <div class="boards" id="boards"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>V0 gegen V aktuell Klon</h2>
+      <span class="badge" id="tourState">–</span>
+    </div>
+    <div class="tour-grid">
+      <div class="board-wrap small">
+        <div class="board" id="tourBoard"></div>
+      </div>
+      <div class="tour-info">
+        <div class="kv"><span>Zug</span><strong id="tourPly">0</strong></div>
+        <div class="kv"><span>Bewertung</span><strong id="tourEval">0</strong></div>
+        <div class="kv"><span>Dauer</span><strong id="tourTime">0 s</strong></div>
+        <div class="kv"><span>Klon-Version</span><strong id="tourVersion">–</strong></div>
+        <div class="kv"><span>Letzte Züge</span><strong id="tourMoves">–</strong></div>
+        <p class="fineprint">
+          V0 ist eingefroren. Der Klon ist ein Snapshot von V aktuell und ändert sich während der Partie nicht.
+          Das Training läuft parallel weiter.
+        </p>
+      </div>
+    </div>
+    <h3 class="sub">Turnierhistorie</h3>
+    <div class="history" id="tourHistory"></div>
+  </div>
+
+  <div class="two-col">
+    <div class="card">
+      <div class="card-head"><h2>Modelle &amp; Elo</h2><span class="muted" id="eloHint"></span></div>
+      <div class="models" id="models"></div>
+      <canvas class="chart" id="eloChart" height="180"></canvas>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Lernkurve</h2><span class="muted" id="lossInfo"></span></div>
+      <canvas class="chart" id="lossChart" height="180"></canvas>
+      <div class="kv"><span>Positionen im Replay-Buffer</span><strong id="bufferSize">0</strong></div>
+      <div class="kv"><span>Trainingsschritte</span><strong id="stepCount">0</strong></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>Neuronales Netz</h2>
+      <span class="muted" id="netInfo">–</span>
+    </div>
+    <div class="net-grid">
+      <canvas id="netCanvas" height="260"></canvas>
+      <div class="net-detail">
+        <div class="kv"><span>Parameter</span><strong id="netParams">–</strong></div>
+        <div class="kv"><span>Aktuelle Vorschau</span><strong id="netFen">–</strong></div>
+        <div class="kv"><span>Value-Ausgabe</span><strong id="netValue">–</strong></div>
+        <div class="kv"><span>Aktive Eingaben</span><strong id="netInputs">–</strong></div>
+        <h3 class="sub">Top-Züge (Policy, echte Logits)</h3>
+        <ol class="policy-list" id="policyList"></ol>
+        <h3 class="sub">Schichtstatistik</h3>
+        <div class="layerstats" id="layerStats"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="two-col">
+    <div class="card">
+      <h2>Trainingsplan</h2>
+      <div class="plan" id="plan"></div>
+    </div>
+    <div class="card">
+      <h2>Ereignisse</h2>
+      <div class="events" id="events"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>Modellversionen</h2><span class="muted">Rollback lädt die Gewichte in V aktuell</span></div>
+    <div class="versions" id="versions"></div>
+  </div>
+
+</section>
 </main>
 
-<footer>
-    © 2026 Schach Arena
-</footer>
+<div class="modal" id="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="modalTitle">Brett</h3>
+      <button class="icon-btn" id="modalClose">✕</button>
+    </div>
+    <div class="board" id="modalBoard"></div>
+    <div class="modal-meta" id="modalMeta"></div>
+    <div class="modal-nav" id="modalNav"></div>
+  </div>
+</div>
 
+<div class="toast" id="toast" hidden></div>
+
+<script src="/app.js"></script>
 </body>
 </html>

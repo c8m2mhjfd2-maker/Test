@@ -1,0 +1,961 @@
+// Trainingslabor: echte Selbstspiel-Partien, Fehleranalyse, Replay-Buffer,
+// Adam-Training des Netzes, Snapshots, Turnier (V0 vs. Klon) und Elo.
+// Alles läuft als Hintergrundschleife im Node-Prozess und wird laufend gespeichert.
+
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { Board, uci, policyIndex, typeOf, WHITE, BLACK, PAWN, QUEEN, ROOK, BISHOP, KNIGHT, PIECE_VALUE } from './fastchess.mjs';
+import { Searcher, levelConfig, evaluateBoard, MATE } from './engine.mjs';
+import { Net, encodeFen, PARAM_COUNT } from './net.mjs';
+import {
+  db,
+  addEvent,
+  getModel,
+  insertModel,
+  listModels,
+  modelByRole,
+  setSetting,
+  getSetting,
+  saveGame,
+  updateGame,
+  storePosition,
+  countPositions,
+  stmt,
+  dbStats,
+  listGames,
+} from './db.mjs';
+
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const now = () => Date.now();
+const uid = (p) => `${p}-${crypto.randomBytes(5).toString('hex')}`;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+const OPENINGS = [
+  ['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1b5'],
+  ['d2d4', 'd7d5', 'c2c4', 'e7e6'],
+  ['c2c4', 'e7e5', 'b1c3', 'g8f6'],
+  ['e2e4', 'c7c5', 'g1f3', 'd7d6'],
+  ['d2d4', 'g8f6', 'c2c4', 'g7g6'],
+  ['e2e4', 'e7e6', 'd2d4', 'd7d5'],
+  ['g1f3', 'd7d5', 'g2g3', 'g8f6'],
+  ['e2e4', 'd7d5', 'e4d5', 'd8d5'],
+];
+
+const BENCHMARK = [
+  'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4',
+  'r2qk2r/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w kq - 0 8',
+  '8/5pk1/6p1/8/3P4/5PK1/6P1/8 w - - 0 40',
+  '2r3k1/5ppp/8/8/8/8/5PPP/2R3K1 w - - 0 35',
+  'r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N1PN2/PP2BPPP/R1BQ1RK1 w - - 0 9',
+  '6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 30',
+];
+
+function valueFromCp(cp) {
+  return clamp(Math.tanh(cp / 600), -1, 1);
+}
+
+function totalMaterial(board) {
+  let m = 0;
+  for (let sq = 0; sq < 128; sq++) {
+    if ((sq & 0x88) !== 0) continue;
+    const p = board.board[sq];
+    if (!p) continue;
+    const t = typeOf(p);
+    if (t !== 6) m += PIECE_VALUE[t];
+  }
+  return m;
+}
+
+function phaseOf(board) {
+  const m = totalMaterial(board);
+  if (m < 2600) return 'endgame';
+  if (m < 5200) return 'middlegame';
+  return 'opening';
+}
+
+function classifyCorrection(board, playedMove, loss) {
+  const piece = board.board[playedMove & 127];
+  const t = typeOf(piece);
+  const phase = phaseOf(board);
+  if (loss > 400) return 'taktik';
+  if (phase === 'endgame') return 'endspiel';
+  if (t === 6) return 'koenigssicherheit';
+  if (t === 1) return 'bauernstruktur';
+  if (t === 5 || t === 4) return 'umwandlung';
+  return 'stellungsspiel';
+}
+
+export class Trainer {
+  constructor() {
+    this.running = false;
+    this.timer = null;
+    this.net = null;
+    this.currentModel = null;
+    this.boards = [];
+    this.boardSeq = 0;
+    this.tournament = null;
+    this.buffer = [];
+    this.bufferFlush = [];
+    this.loss = [];
+    this.lastTrainAt = 0;
+    this.stepsSinceSnapshot = 0;
+    this.lastSnapshotAt = 0;
+    this.snapshotEverySteps = Number(process.env.SNAPSHOT_STEPS || 60);
+    this.boardTarget = Number(process.env.BOARD_TARGET || 8);
+    this.maxBoards = Number(process.env.MAX_BOARDS || 24);
+    this.startedAt = null;
+    this.stats = {
+      moves: 0,
+      positions: 0,
+      games: 0,
+      steps: 0,
+      correctionsFound: 0,
+      correctionsFixed: 0,
+      correctionsTested: 0,
+      tournamentGames: 0,
+      lastRates: { positionsPerSec: 0, movesPerSec: 0, stepsPerSec: 0 },
+    };
+    this.rateMarker = { t: now(), positions: 0, moves: 0, steps: 0 };
+    this.lastTick = now();
+    this.tickCost = [];
+    this.cpuPrev = process.cpuUsage();
+    this.cpuPrevTime = now();
+    this.nnSearcher = new Searcher();
+    this.baseSearcher = new Searcher();
+    this.cloneSearcher = new Searcher();
+    this.lastSavedParamsAt = 0;
+  }
+
+  // ---------- Modelle ----------
+  initModels() {
+    let v0 = modelByRole('v0');
+    if (!v0) {
+      insertModel({
+        id: 'v0-original',
+        role: 'v0',
+        name: 'V0 Original',
+        kind: 'classical',
+        created_at: now(),
+        elo: 1500,
+        rd: 40,
+        meta: { beschreibung: 'Klassische Suche mit Stellungsbewertung, eingefroren', depth: 4 },
+      });
+      v0 = getModel('v0-original');
+      addEvent('model', { text: 'V0 Original angelegt (klassische Engine, eingefroren)' });
+    }
+
+    let current = modelByRole('current');
+    if (!current) {
+      const net = new Net(Date.now() & 0xffff);
+      insertModel({
+        id: uid('nn'),
+        role: 'current',
+        name: 'V aktuell',
+        kind: 'nn',
+        parent_id: v0.id,
+        created_at: now(),
+        elo: 1500,
+        rd: 350,
+        meta: { steps: 0, lr: 0.001, arch: { input: 773, hidden: 64, policy: 4096 }, params: PARAM_COUNT },
+        params: Buffer.from(net.toBuffer()),
+      });
+      current = modelByRole('current');
+      addEvent('model', { text: 'Trainingsmodell V aktuell initialisiert (untrainiertes Netz)' });
+    }
+
+    let champion = modelByRole('champion');
+    if (!champion) {
+      insertModel({
+        id: uid('champ'),
+        role: 'champion',
+        name: 'Champion',
+        kind: v0.kind,
+        parent_id: v0.id,
+        created_at: now(),
+        elo: v0.elo,
+        rd: v0.rd,
+        meta: { note: 'Startchampion ist V0, bis das Netz V0 nachweislich schlägt' },
+        params: null,
+      });
+      champion = modelByRole('champion');
+      addEvent('model', { text: 'Champion = V0 (Startzustand, keine validierte Verbesserung)' });
+    }
+
+    this.v0 = v0;
+    this.champion = champion;
+    this.currentModel = current;
+    this.net = Net.fromBuffer(current.params, current.meta);
+    this.nnSearcher.setNet(this.net);
+    this.stepsTotal = this.net.steps || current.meta.steps || 0;
+    this.stats.steps = this.stepsTotal;
+    this.lastSnapshotAt = this.currentModel.meta.lastSnapshotAt || 0;
+  }
+
+  loadBuffer() {
+    const rows = stmt.recentPositions.all(50000).reverse();
+    this.buffer = rows.map((r) => ({
+      fen: r.fen,
+      move: r.move,
+      score: r.score ?? 0,
+      source: r.source,
+    }));
+  }
+
+  // ---------- Start/Stop ----------
+  start() {
+    if (this.running) return this.getState();
+    this.initModels();
+    if (!this.buffer.length) this.loadBuffer();
+    this.running = true;
+    this.startedAt = now();
+    setSetting('training_running', true);
+    if (!this.boards.length) this.seedBoards();
+    if (!this.tournament) this.startTournamentGame();
+    addEvent('training', { text: 'Empfohlenes Training gestartet' });
+    this.schedule(10);
+    return this.getState();
+  }
+
+  stop() {
+    this.running = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    setSetting('training_running', false);
+    this.persistCurrent(true);
+    addEvent('training', { text: 'Training angehalten, Checkpoint gespeichert' });
+    return this.getState();
+  }
+
+  resumeIfNeeded() {
+    this.initModels();
+    this.loadBuffer();
+    if (getSetting('training_running', false)) {
+      this.start();
+      return true;
+    }
+    return false;
+  }
+
+  schedule(ms = 16) {
+    if (!this.running) return;
+    this.timer = setTimeout(() => this.tick(), ms);
+  }
+
+  // ---------- Bretter ----------
+  seedBoards() {
+    for (let i = 0; i < this.boardTarget; i++) this.spawnBoard(this.pickKind());
+  }
+
+  pickKind() {
+    const plan = this.learningPlan();
+    const need = Object.entries(plan).sort((a, b) => b[1].score - a[1].score);
+    const top = need[0][0];
+    const r = Math.random();
+    if (top === 'taktik' && r < 0.45) return 'correction';
+    if (r < 0.4) return 'practice';
+    if (r < 0.7) return 'analysis';
+    return 'practice';
+  }
+
+  randomStartBoard(kind) {
+    const b = new Board();
+    if (kind === 'correction') {
+      const rows = stmt.sampleCorrections.all(1);
+      if (rows.length) {
+        return { board: new Board(rows[0].fen), correction: rows[0], startFen: rows[0].fen };
+      }
+    }
+    // Vielfalt: Eröffnung oder zufällige legale Stellung
+    if (Math.random() < 0.6) {
+      const line = OPENINGS[Math.floor(Math.random() * OPENINGS.length)];
+      const plies = 3 + Math.floor(Math.random() * (line.length - 2));
+      for (let i = 0; i < plies; i++) {
+        const m = b.legalMoves().find((mv) => uci(mv) === line[i]);
+        if (!m) break;
+        b.makeMove(m);
+      }
+    } else {
+      const plies = 8 + Math.floor(Math.random() * 12);
+      for (let i = 0; i < plies; i++) {
+        const moves = b.legalMoves();
+        if (!moves.length) break;
+        b.makeMove(moves[Math.floor(Math.random() * moves.length)]);
+      }
+    }
+    return { board: b, startFen: b.toFen() };
+  }
+
+  spawnBoard(kind) {
+    const { board, correction, startFen } = this.randomStartBoard(kind);
+    const id = ++this.boardSeq;
+    const practiceStyles = ['aggressiv', 'positionell', 'ausgeglichen', 'taktisch'];
+    const boardState = {
+      id,
+      kind,
+      board,
+      startFen,
+      moves: [],
+      startedAt: now(),
+      score: 0,
+      depth: 0,
+      purpose:
+        kind === 'practice'
+          ? `Übung: ${practiceStyles[id % practiceStyles.length]}`
+          : kind === 'correction'
+            ? 'Korrektur: Fehler erneut prüfen'
+            : 'Analyse: Stellung tiefer bewerten',
+      style: practiceStyles[id % practiceStyles.length],
+      modelVersion: this.currentModel.meta.steps || 0,
+      result: null,
+      correctionId: correction ? correction.id : null,
+      tested: false,
+    };
+    this.boards.push(boardState);
+    return boardState;
+  }
+
+  boardConfig(b) {
+    if (b.kind === 'analysis') return { ...levelConfig(8), depth: 2, timeMs: 40, noise: 0, blunder: 0, useNet: true };
+    if (b.kind === 'correction') return { ...levelConfig(9), depth: 2, timeMs: 35, noise: 0, blunder: 0, useNet: true };
+    return { ...levelConfig(6), depth: 2, timeMs: 18, noise: 8, blunder: 0.01 };
+  }
+
+  advanceBoard(b) {
+    if (b.board.halfmove >= 100) return this.finishBoard(b, 'fifty');
+    if (b.board.repetitionCount() >= 3) return this.finishBoard(b, 'repetition');
+    if (b.board.insufficientMaterial()) return this.finishBoard(b, 'insufficient');
+    const cfg = this.boardConfig(b);
+    const searcher = this.nnSearcher;
+    const res = searcher.search(b.board.toFen(), cfg, { timeMs: cfg.timeMs });
+    if (!res) {
+      this.finishBoard(b, b.board.inCheck() ? 'checkmate' : 'stalemate');
+      return;
+    }
+    const beforeFen = b.board.toFen();
+    b.board.makeMove(res.move);
+    b.moves.push(res.uci);
+    b.score = res.score;
+    b.depth = res.depth;
+    this.stats.moves++;
+    this.recordPosition(beforeFen, res.uci, res.score, b.kind, valueFromCp(res.score));
+
+    if (b.kind === 'correction' && !b.tested) {
+      b.tested = true;
+      const correction = db.prepare('SELECT * FROM corrections WHERE id=?').get(b.correctionId);
+      if (correction) {
+        const same = res.uci === correction.best;
+        const better = same || Math.abs(res.score) < 80;
+        stmt.markCorrection.run(better ? 1 : 0, correction.id);
+        this.stats.correctionsTested++;
+        if (better) this.stats.correctionsFixed++;
+        addEvent('correction', {
+          text: better
+            ? `Korrektur #${correction.id} behoben (${correction.best})`
+            : `Korrektur #${correction.id} weiterhin fehlerhaft`,
+        });
+      }
+    }
+
+    // Fehlererkennung: gelegentlich Zug mit tieferer Suche prüfen
+    if (b.kind === 'practice' && b.moves.length % 7 === 0) {
+      const judgeCfg = { ...levelConfig(10), depth: 3, timeMs: 110 };
+      const j = this.baseSearcher.judge(beforeFen, res.uci, judgeCfg);
+      if (j && j.loss > 150) {
+        this.saveCorrection(beforeFen, res.uci, j.best, j.loss, b.modelVersion);
+      }
+    }
+
+  }
+
+  finishBoard(b, status) {
+    b.result = status;
+    const result =
+      status === 'checkmate'
+        ? b.board.turn === WHITE
+          ? '0-1'
+          : '1-0'
+        : '1/2-1/2';
+    saveGame({
+      id: uid('train'),
+      kind: 'training',
+      model_id: this.currentModel.id,
+      level: b.modelVersion,
+      start_fen: b.startFen,
+      moves: b.moves,
+      result,
+      reason: status,
+      created_at: b.startedAt,
+      finished_at: now(),
+      meta: { purpose: b.purpose, kind: b.kind, depth: b.depth },
+    });
+    this.stats.games++;
+    this.boards = this.boards.filter((x) => x !== b);
+    if (this.boards.length < this.boardTarget) this.spawnBoard(this.pickKind());
+    if (Math.random() < 0.25)
+      addEvent('board', {
+        text: `${b.purpose} beendet: ${result} (${status}) nach ${b.moves.length} Zügen`,
+      });
+  }
+
+  recordPosition(fen, move, score, source, value) {
+    const entry = { fen, move, score, source, value };
+    this.buffer.push(entry);
+    if (this.buffer.length > 50000) this.buffer.shift();
+    this.bufferFlush.push(entry);
+    this.stats.positions++;
+    if (this.bufferFlush.length >= 60) this.flushPositions();
+  }
+
+  flushPositions() {
+    if (!this.bufferFlush.length) return;
+    const rows = this.bufferFlush;
+    this.bufferFlush = [];
+    try {
+      db.exec('BEGIN');
+      for (const r of rows) {
+        storePosition({
+          fen: r.fen,
+          move: r.move,
+          best_move: r.move,
+          score: Math.round(r.score),
+          value: r.value,
+          source: r.source,
+          model_id: this.currentModel.id,
+          quality: 1,
+        });
+      }
+      db.exec('COMMIT');
+    } catch {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  saveCorrection(fen, played, best, loss, version) {
+    const b = new Board(fen);
+    const moveInt = b.legalMoves().find((m) => uci(m) === played);
+    const phaseMove = moveInt || 0;
+    const phase = classifyCorrection(b, phaseMove, loss);
+    const before = stmt.countCorrections.get().n;
+    stmt.insertCorrection.run(fen, played, best, Math.round(loss), phase, this.currentModel.id, now());
+    const after = stmt.countCorrections.get().n;
+    if (after > before) {
+      this.stats.correctionsFound++;
+      addEvent('correction', { text: `Neuer Fehler erkannt (${phase}, ${Math.round(loss)} cp Verlust)` });
+    }
+  }
+
+  // ---------- Training ----------
+  trainStep() {
+    if (this.buffer.length < 24) return null;
+    const batch = [];
+    const size = Math.min(16, this.buffer.length);
+    for (let i = 0; i < size; i++) {
+      const p = this.buffer[Math.floor(Math.random() * this.buffer.length)];
+      try {
+        const b = new Board(p.fen);
+        const legal = b.legalMoves();
+        if (!legal.length) continue;
+        const idxs = legal.map((m) => policyIndex(m));
+        const playedIdx = p.move ? legal.findIndex((m) => uci(m) === p.move) : -1;
+        const ti = playedIdx >= 0 ? playedIdx : Math.floor(Math.random() * legal.length);
+        batch.push({
+          x: encodeFen(p.fen),
+          idxs,
+          target: idxs[ti],
+          value: clamp(p.value ?? 0, -1, 1),
+        });
+      } catch {
+        /* Position überspringen */
+      }
+    }
+    if (!batch.length) return null;
+    const lr = 0.0015 * Math.pow(0.9995, this.stats.steps);
+    const res = this.net.trainBatch(batch, Math.max(0.0002, lr));
+    this.stats.steps++;
+    this.stepsSinceSnapshot++;
+    this.loss.push({ step: this.stats.steps, ...res, ts: now() });
+    if (this.loss.length > 120) this.loss.shift();
+    if (this.stats.steps % 200 === 0) {
+      addEvent('train', { text: `Trainingsschritt ${this.stats.steps}, Loss ${res.loss.toFixed(4)}` });
+    }
+    if (this.stepsSinceSnapshot >= this.snapshotEverySteps) this.snapshot(false);
+    if (now() - this.lastSavedParamsAt > 60000) this.persistCurrent(false);
+    return res;
+  }
+
+  /** Atomarer Checkpoint des aktuellen Modells. */
+  persistCurrent(force) {
+    if (!this.currentModel) return;
+    const buf = Buffer.from(this.net.toBuffer());
+    const meta = {
+      ...this.currentModel.meta,
+      steps: this.stats.steps,
+      lr: this.net.lr,
+      lastSnapshotAt: this.lastSnapshotAt,
+      buffer: this.buffer.length,
+    };
+    db.prepare('UPDATE models SET params=?, meta=? WHERE id=?').run(buf, JSON.stringify(meta), this.currentModel.id);
+    this.currentModel.meta = meta;
+    this.lastSavedParamsAt = now();
+    if (force) addEvent('checkpoint', { text: `Checkpoint gespeichert (Schritt ${this.stats.steps})` });
+  }
+
+  /** Neue archivierte Modellversion + ggf. neuer Turnier-Snapshot. */
+  snapshot(createVersion = true) {
+    this.persistCurrent(false);
+    this.stepsSinceSnapshot = 0;
+    this.lastSnapshotAt = now();
+    if (!createVersion) return null;
+    const id = uid('ver');
+    const meta = { steps: this.stats.steps, source: this.currentModel.id, loss: this.loss.at(-1)?.loss ?? null };
+    insertModel({
+      id,
+      role: 'version',
+      name: `Version ${this.stats.steps}`,
+      kind: 'nn',
+      parent_id: this.currentModel.id,
+      created_at: now(),
+      elo: this.currentModel.elo,
+      rd: this.currentModel.rd,
+      games: 0,
+      meta,
+      params: Buffer.from(this.net.toBuffer()),
+    });
+    // Nur die letzten 40 Versionen behalten (Speicherplatz), V0/Champion bleiben immer.
+    const versions = db.prepare("SELECT id FROM models WHERE role='version' ORDER BY created_at DESC").all();
+    for (const v of versions.slice(40)) db.prepare('DELETE FROM models WHERE id=?').run(v.id);
+    addEvent('model', { text: `Modellversion gespeichert: ${id} (Schritt ${this.stats.steps})` });
+    return id;
+  }
+
+  // ---------- Turnier ----------
+  startTournamentGame() {
+    const current = modelByRole('current');
+    const cloneModel = modelByRole('clone');
+    const v0 = modelByRole('v0');
+    let frozen;
+    let cloneId = cloneModel && cloneModel.id;
+    if (!cloneModel) {
+      frozen = new Net(1);
+      frozen.params.set(this.net.params);
+      frozen.steps = this.net.steps;
+      cloneId = uid('clone');
+      insertModel({
+        id: cloneId,
+        role: 'clone',
+        name: 'V aktuell Klon',
+        kind: 'nn',
+        parent_id: current.id,
+        created_at: now(),
+        elo: current.elo,
+        rd: current.rd,
+        meta: { source: current.id, steps: this.stats.steps, snapshotAt: now() },
+        params: Buffer.from(frozen.toBuffer()),
+      });
+    } else {
+      frozen = Net.fromBuffer(cloneModel.params, cloneModel.meta);
+    }
+    const b = new Board();
+    const gameId = uid('tour');
+    const t = {
+      id: gameId,
+      board: b,
+      clone: frozen,
+      cloneId,
+      v0Id: v0.id,
+      moves: [],
+      startedAt: now(),
+      score: 0,
+      result: null,
+      reason: null,
+      ply: 0,
+      lastMove: null,
+      version: frozen.steps || 0,
+    };
+    this.cloneSearcher.setNet(frozen);
+    this.tournament = t;
+    saveGame({
+      id: gameId,
+      kind: 'tournament',
+      model_id: cloneId,
+      opponent_id: v0.id,
+      start_fen: b.toFen(),
+      moves: [],
+      created_at: t.startedAt,
+      meta: { cloneSteps: this.stats.steps },
+    });
+    addEvent('tournament', { text: 'Neue Turnierpartie V0 gegen V aktuell Klon' });
+  }
+
+  advanceTournament() {
+    const t = this.tournament;
+    if (!t) {
+      this.startTournamentGame();
+      return;
+    }
+    if (t.result) return;
+    const status = t.board.status();
+    if (status) {
+      this.finishTournament(status);
+      return;
+    }
+    // Turnier läuft sichtbar, aber gedrosselt, damit die Trainingsbretter nicht blockieren.
+    if (now() - (this.lastTournamentMove || 0) < 550) return;
+    this.lastTournamentMove = now();
+    const isCloneTurn = t.board.turn === BLACK; // Klon spielt Schwarz, V0 Weiß
+    const cfg = { ...levelConfig(9), depth: 3, timeMs: 60, noise: 0, blunder: 0, useNet: isCloneTurn };
+    const searcher = isCloneTurn ? this.cloneSearcher : this.baseSearcher;
+    const res = searcher.search(t.board.toFen(), cfg, { timeMs: 60 });
+    if (!res) {
+      this.finishTournament('stalemate');
+      return;
+    }
+    t.board.makeMove(res.move);
+    t.moves.push(res.uci);
+    t.score = res.score;
+    t.ply++;
+    t.lastMove = res.uci;
+    this.stats.moves++;
+    updateGame(t.id, { moves: t.moves, meta: { cloneSteps: t.version, score: t.score } });
+  }
+
+  finishTournament(status) {
+    const t = this.tournament;
+    const result =
+      status === 'checkmate' ? (t.board.turn === WHITE ? '0-1' : '1-0') : '1/2-1/2';
+    updateGame(t.id, {
+      moves: t.moves,
+      result,
+      reason: status,
+      finished_at: now(),
+      meta: { cloneSteps: t.version, score: t.score, plies: t.ply },
+    });
+    this.stats.tournamentGames++;
+
+    // Elo: V0 ist mit 1500 verankert, das Trainingsmodell wird aktualisiert.
+    const current = modelByRole('current');
+    const scoreForCurrent = result === '0-1' ? 1 : result === '1-0' ? 0 : 0.5;
+    const K = current.games < 20 ? 32 : current.games < 60 ? 20 : 12;
+    const expected = 1 / (1 + Math.pow(10, (this.v0.elo - current.elo) / 400));
+    const newElo = current.elo + K * (scoreForCurrent - expected);
+    const games = current.games + 1;
+    const wins = current.wins + (scoreForCurrent === 1 ? 1 : 0);
+    const losses = current.losses + (scoreForCurrent === 0 ? 1 : 0);
+    const draws = current.draws + (scoreForCurrent === 0.5 ? 1 : 0);
+    const rd = Math.max(40, current.rd * Math.sqrt((games + 4) / (games + 5)));
+    db.prepare('UPDATE models SET elo=?,rd=?,games=?,wins=?,losses=?,draws=? WHERE id=?').run(
+      newElo,
+      rd,
+      games,
+      wins,
+      losses,
+      draws,
+      current.id,
+    );
+    stmt.addElo.run(current.id, now(), newElo, rd, games);
+    addEvent('tournament', {
+      text: `Turnierpartie beendet: ${result} (${status}). Elo ${current.elo.toFixed(0)} → ${newElo.toFixed(0)}`,
+    });
+
+    this.tournament = null;
+    this.checkChampion(result);
+
+    // Nächste Partie erst mit neuem Snapshot, wenn seit dem letzten genug Training lief.
+    const trained = now() - this.lastSnapshotAt;
+    if (trained >= 5 * 60 * 1000 || this.stepsSinceSnapshot >= this.snapshotEverySteps) {
+      const cloneModel = modelByRole('clone');
+      if (cloneModel) db.prepare('DELETE FROM models WHERE id=?').run(cloneModel.id);
+      this.snapshot(true);
+      this.startTournamentGame();
+    } else {
+      // Ohne neue Snapshot-Grundlage bleibt derselbe Klon aktiv (fairer Vergleich).
+      this.startTournamentGame();
+    }
+  }
+
+  checkChampion(result) {
+    const current = modelByRole('current');
+    const champion = modelByRole('champion');
+    if (!champion || current.games < 10) return;
+    const scorePct = (current.wins + 0.5 * current.draws) / current.games;
+    if (scorePct >= 0.55 && current.elo > champion.elo + 25) {
+      db.prepare('UPDATE models SET role=? WHERE id=?').run('archived_champion', champion.id);
+      const champId = uid('champ');
+      insertModel({
+        id: champId,
+        role: 'champion',
+        name: `Champion (${this.stats.steps} Schritte)`,
+        kind: 'nn',
+        parent_id: current.id,
+        created_at: now(),
+        elo: current.elo,
+        rd: current.rd,
+        games: current.games,
+        wins: current.wins,
+        losses: current.losses,
+        draws: current.draws,
+        params: Buffer.from(this.net.toBuffer()),
+        meta: { validatedGames: current.games, scorePct: Number(scorePct.toFixed(3)) },
+      });
+      addEvent('model', {
+        text: `Neuer Champion validiert: ${champId} (${(scorePct * 100).toFixed(0)}% gegen V0, Elo ${current.elo.toFixed(0)})`,
+      });
+    } else if (scorePct < 0.45) {
+      addEvent('model', {
+        text: `Kandidat verworfen (${(scorePct * 100).toFixed(0)}% gegen V0) – Champion bleibt`,
+      });
+    }
+  }
+
+  // ---------- Analyse / Plan ----------
+  learningPlan() {
+    const rows = db.prepare('SELECT phase, COUNT(*) AS n, AVG(loss_cp) AS avg FROM corrections GROUP BY phase').all();
+    const total = rows.reduce((a, r) => a + r.n, 0) || 1;
+    const base = {
+      taktik: 0,
+      endspiel: 0,
+      koenigssicherheit: 0,
+      bauernstruktur: 0,
+      umwandlung: 0,
+      stellungsspiel: 0,
+    };
+    for (const r of rows) base[r.phase] = r.n;
+    return Object.fromEntries(
+      Object.entries(base).map(([k, n]) => [
+        k,
+        {
+          count: n,
+          share: n / total,
+          avgLoss: Math.round(rows.find((r) => r.phase === k)?.avg || 0),
+          score: n / total,
+          need: n / total > 0.3 ? 'hoch' : n / total > 0.12 ? 'mittel' : 'gering',
+        },
+      ]),
+    );
+  }
+
+  benchmark() {
+    const positions = BENCHMARK;
+    let totalLoss = 0;
+    let count = 0;
+    for (const fen of positions) {
+      const b = new Board(fen);
+      const ref = this.baseSearcher.search(fen, { ...levelConfig(12), depth: 4, timeMs: 200, noise: 0, blunder: 0, useNet: false });
+      if (!ref) continue;
+      const nn = this.nnSearcher.search(fen, { ...levelConfig(10), depth: 2, timeMs: 60, noise: 0, blunder: 0, useNet: true });
+      if (!nn) continue;
+      totalLoss += Math.max(0, ref.score - nn.score);
+      count++;
+    }
+    return count ? { avgLoss: Math.round(totalLoss / count), positions: count, ts: now() } : null;
+  }
+
+  // ---------- Schleife ----------
+  tick() {
+    if (!this.running) return;
+    const t0 = now();
+    const budget = 55;
+
+    try {
+      // Turnier hat Vorrang, damit es parallel zum Training sichtbar läuft.
+      this.advanceTournament();
+
+      for (const b of [...this.boards]) {
+        if (now() - t0 > budget) break;
+        this.advanceBoard(b);
+      }
+
+      if (now() - this.lastTrainAt > 900) {
+        this.trainStep();
+        this.lastTrainAt = now();
+      }
+
+      if (this.bufferFlush.length >= 30) this.flushPositions();
+    } catch (err) {
+      addEvent('error', { text: String(err && err.message ? err.message : err) });
+    }
+
+    // Adaptive Brettanzahl anhand der tatsächlich gemessenen Tickdauer.
+    this.tickCost.push(now() - t0);
+    if (this.tickCost.length > 40) this.tickCost.shift();
+    if (this.tickCost.length === 40) {
+      const avg = this.tickCost.reduce((a, b) => a + b, 0) / this.tickCost.length;
+      if (avg < 25 && this.boardTarget < this.maxBoards) {
+        this.boardTarget++;
+        this.spawnBoard(this.pickKind());
+        addEvent('load', { text: `Brettanzahl erhöht auf ${this.boardTarget} (Ø ${avg.toFixed(0)} ms/Tick)` });
+        this.tickCost = [];
+      } else if (avg > 90 && this.boardTarget > 2) {
+        this.boardTarget--;
+        const removed = this.boards.pop();
+        if (removed) this.boards = this.boards.filter((x) => x !== removed);
+        addEvent('load', { text: `Brettanzahl reduziert auf ${this.boardTarget} (Ø ${avg.toFixed(0)} ms/Tick)` });
+        this.tickCost = [];
+      }
+    }
+
+    // Raten einmal pro Sekunde
+    if (now() - this.rateMarker.t >= 1000) {
+      const dt = (now() - this.rateMarker.t) / 1000;
+      this.stats.lastRates = {
+        positionsPerSec: Math.round((this.stats.positions - this.rateMarker.positions) / dt),
+        movesPerSec: Math.round((this.stats.moves - this.rateMarker.moves) / dt),
+        stepsPerSec: Number(((this.stats.steps - this.rateMarker.steps) / dt).toFixed(2)),
+        boards: this.boards.length,
+      };
+      this.rateMarker = { t: now(), positions: this.stats.positions, moves: this.stats.moves, steps: this.stats.steps };
+    }
+
+    this.lastTick = now();
+    this.schedule(Math.max(4, 15 - (now() - t0)));
+  }
+
+  systemStats() {
+    const mem = process.memoryUsage();
+    const load = os.loadavg();
+    const cpus = os.cpus().length;
+    const nowT = now();
+    const cpu = process.cpuUsage(this.cpuPrev);
+    const dt = (nowT - this.cpuPrevTime) / 1000;
+    this.cpuPrev = process.cpuUsage();
+    this.cpuPrevTime = nowT;
+    const cpuPct = dt > 0 ? clamp(Math.round(((cpu.user + cpu.system) / 1000 / dt / cpus) * 100), 0, 100) : 0;
+    return {
+      cpus,
+      load1: Number(load[0].toFixed(2)),
+      cpuPct,
+      rssMb: Math.round(mem.rss / 1024 / 1024),
+      heapMb: Math.round(mem.heapUsed / 1024 / 1024),
+      freeMemMb: Math.round(os.freemem() / 1024 / 1024),
+      totalMemMb: Math.round(os.totalmem() / 1024 / 1024),
+      uptimeSec: Math.round(process.uptime()),
+    };
+  }
+
+  netViz(fen) {
+    const stats = this.net.layerStats();
+    const out = {
+      arch: { input: 773, hidden: 64, policy: 4096, params: PARAM_COUNT },
+      stats,
+      steps: this.stats.steps,
+      lr: this.net.lr,
+      layers: [
+        { name: 'Eingabe', size: 773, desc: '12 Figuren-Ebenen + Zugrecht + Rochade' },
+        { name: 'Versteckt (ReLU)', size: 64, desc: 'gemeinsame Repräsentation' },
+        { name: 'Value', size: 1, desc: 'Stellungsbewertung tanh' },
+        { name: 'Policy', size: 4096, desc: 'Zugwahrscheinlichkeiten' },
+      ],
+      sample: this.net.params.slice(0, 256),
+    };
+    if (fen) {
+      const b = new Board(fen);
+      const legal = b.legalMoves();
+      const x = encodeFen(fen);
+      const idxs = legal.map((m) => policyIndex(m));
+      const fw = this.net.forward(x, idxs);
+      out.activation = {
+        fen,
+        value: fw.value,
+        hidden: Array.from(fw.h, (v) => Number(v.toFixed(3))),
+        inputActive: x.reduce((a, v) => a + (v !== 0 ? 1 : 0), 0),
+        policy: legal
+          .map((m, i) => ({ move: uci(m), p: fw.logits[i] }))
+          .sort((a, b2) => b2.p - a.p)
+          .slice(0, 5),
+      };
+    }
+    return out;
+  }
+
+  getState() {
+    const current = modelByRole('current') || this.currentModel;
+    const champion = modelByRole('champion');
+    const cloneModel = modelByRole('clone');
+    const v0 = modelByRole('v0');
+    const eloSeries = stmt.eloSeries.all().reverse();
+    const t = this.tournament;
+    return {
+      training: {
+        running: this.running,
+        startedAt: this.startedAt,
+        boards: this.boards.map((b) => ({
+          id: b.id,
+          kind: b.kind,
+          fen: b.board.toFen(),
+          moves: b.moves.slice(-12),
+          moveCount: b.moves.length,
+          turn: b.board.turn === WHITE ? 'w' : 'b',
+          score: b.score,
+          depth: b.depth,
+          purpose: b.purpose,
+          modelVersion: b.modelVersion,
+          durationMs: now() - b.startedAt,
+        })),
+        boardTarget: this.boardTarget,
+        tournament: t
+          ? {
+              id: t.id,
+              fen: t.board.toFen(),
+              moves: t.moves.slice(-16),
+              moveCount: t.ply,
+              turn: t.board.turn === WHITE ? 'w' : 'b',
+              score: t.score,
+              lastMove: t.lastMove,
+              cloneVersion: t.version,
+              durationMs: now() - t.startedAt,
+              finished: Boolean(t.result),
+            }
+          : null,
+        stats: {
+          ...this.stats,
+          currentElo: current ? Number(current.elo.toFixed(1)) : null,
+          currentRd: current ? Number(current.rd.toFixed(0)) : null,
+          bufferSize: this.buffer.length,
+        },
+        plan: this.learningPlan(),
+        loss: this.loss.slice(-40),
+        benchmark: this.benchmarkCache || null,
+        system: {
+          ...this.systemStats(),
+          tickAvgMs: this.tickCost.length
+            ? Number((this.tickCost.reduce((a, b) => a + b, 0) / this.tickCost.length).toFixed(1))
+            : 0,
+        },
+        persisted: dbStats(),
+        events: stmt.recentEvents.all().map((e) => ({ ...e, data: JSON.parse(e.data) })).slice(0, 25),
+      },
+      models: {
+        v0: v0 ? { id: v0.id, name: v0.name, kind: v0.kind, elo: v0.elo, rd: v0.rd } : null,
+        current: current
+          ? {
+              id: current.id,
+              name: current.name,
+              elo: current.elo,
+              rd: current.rd,
+              games: current.games,
+              wins: current.wins,
+              losses: current.losses,
+              draws: current.draws,
+              steps: current.meta.steps || 0,
+            }
+          : null,
+        champion: champion
+          ? { id: champion.id, name: champion.name, kind: champion.kind, elo: champion.elo, rd: champion.rd, meta: champion.meta }
+          : null,
+        clone: cloneModel ? { id: cloneModel.id, steps: cloneModel.meta.steps || 0, createdAt: cloneModel.created_at } : null,
+      },
+      elo: {
+        series: eloSeries.map((r) => ({ ts: r.ts, elo: r.elo, rd: r.rd, games: r.games })),
+      },
+      tournamentHistory: listGames('tournament', 12),
+      recentTrainingGames: listGames('training', 8),
+      modelsList: listModels(12),
+    };
+  }
+}
+
+export const trainer = new Trainer();
