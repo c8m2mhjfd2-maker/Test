@@ -10,6 +10,8 @@ Das Repo wurde geleert; übrig geblieben ist nur dieses Grundgerüst.
 | `src/index.js` | Worker mit Healthcheck, D1- und R2-Endpunkten |
 | `wrangler.jsonc` | Worker-Konfiguration inkl. `d1_databases` und `r2_buckets` |
 | `migrations/0001_init.sql` | D1-Schema (`messages`) |
+| `public/` | Statische Seite für GitHub Pages |
+| `.github/workflows/pages.yml` | Workflow, der `public/` auf GitHub Pages veröffentlicht |
 
 ## Einrichtung
 
@@ -46,6 +48,20 @@ npx wrangler login
    npm run db:migrate:remote
    npm run deploy
    ```
+
+## GitHub Pages
+
+`public/` ist die statische Seite. Der Workflow `.github/workflows/pages.yml`
+veröffentlicht sie bei jedem Push auf `main` (oder manuell über
+*Actions → Deploy to GitHub Pages → Run workflow*).
+
+Einmalig im Repository einstellen: **Settings → Pages → Build and deployment →
+Source: GitHub Actions**.
+
+GitHub Pages liefert nur statische Dateien aus – D1 und R2 stehen dort nicht zur
+Verfügung. Für eine eigene Domain (früher `71klasse.duckdns.org`) zusätzlich
+eine Datei `public/CNAME` mit dem Domainnamen anlegen und die Domain in den
+Pages-Einstellungen hinterlegen.
 
 ## Endpunkte
 
