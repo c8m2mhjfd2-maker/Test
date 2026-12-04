@@ -155,6 +155,30 @@ async function handleApi(req, res, url) {
     return json(res, 200, { ok: Boolean(result), benchmark: result });
   }
 
+  if (req.method === 'POST' && url.pathname === '/api/boards') {
+    const body = await readBody(req);
+    try {
+      const result = trainer.addBoard(body.kind, body.fen);
+      return json(res, 200, { ok: true, ...result, state: trainer.getState() });
+    } catch (e) {
+      return json(res, 400, { error: e.message || 'Brett konnte nicht angelegt werden' });
+    }
+  }
+
+  if (req.method === 'DELETE' && parts[1] === 'boards' && parts[2] === 'custom' && parts[3]) {
+    try {
+      trainer.removeCustomBoard(parts[3]);
+      return json(res, 200, { ok: true, state: trainer.getState() });
+    } catch (e) {
+      return json(res, 404, { error: e.message || 'Brett nicht gefunden' });
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/corrections/drain') {
+    const checked = trainer.drainCorrections(2000);
+    return json(res, 200, { ok: true, checked, state: trainer.getState() });
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/play/new') {
     const body = await readBody(req);
     const level = Math.max(1, Math.min(20, Number(body.level) || 6));

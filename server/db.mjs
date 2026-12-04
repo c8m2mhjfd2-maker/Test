@@ -78,6 +78,13 @@ CREATE TABLE IF NOT EXISTS corrections (
   UNIQUE(fen, played)
 );
 
+CREATE TABLE IF NOT EXISTS custom_boards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  fen TEXT,
+  created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS elo_history (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   model_id TEXT NOT NULL,
@@ -231,7 +238,11 @@ export const stmt = {
   ),
   countCorrections: db.prepare("SELECT COUNT(*) AS n FROM corrections WHERE fixed IS NULL AND played != best"),
   sampleCorrections: db.prepare("SELECT * FROM corrections WHERE played != best AND fixed IS NULL ORDER BY RANDOM() LIMIT ?"),
-  recentCorrections: db.prepare("SELECT * FROM corrections WHERE played != best ORDER BY created_at DESC LIMIT ?"),
+  correctionQueue: db.prepare("SELECT * FROM corrections WHERE played != best AND fixed IS NULL ORDER BY created_at ASC, id ASC LIMIT ?"),
+  recentCorrections: db.prepare("SELECT * FROM corrections WHERE played != best ORDER BY (fixed IS NULL) DESC, created_at DESC LIMIT ?"),
+  insertCustomBoard: db.prepare('INSERT INTO custom_boards(kind,fen,created_at) VALUES(?,?,?)'),
+  listCustomBoards: db.prepare('SELECT * FROM custom_boards ORDER BY id ASC'),
+  deleteCustomBoard: db.prepare('DELETE FROM custom_boards WHERE id=?'),
   correctionStats: db.prepare("SELECT COUNT(*) AS n, AVG(MIN(loss_cp,1500)) AS avg FROM corrections WHERE played != best"),
   markCorrection: db.prepare('UPDATE corrections SET retested=1,fixed=? WHERE id=?'),
   addElo: db.prepare('INSERT INTO elo_history(model_id,ts,elo,rd,games) VALUES(?,?,?,?,?)'),
@@ -262,7 +273,8 @@ export function dbStats() {
   const corrections = stmt.countCorrections.get().n;
   const games = db.prepare('SELECT COUNT(*) AS n FROM games').get().n;
   const models = db.prepare('SELECT COUNT(*) AS n FROM models').get().n;
-  return { positions, corrections, games, models };
+  const customBoards = stmt.listCustomBoards.all().length;
+  return { positions, corrections, games, models, customBoards };
 }
 
 export function closeDb() {

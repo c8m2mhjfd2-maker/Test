@@ -426,7 +426,14 @@
     el.appendChild(metric('Replay Buffer', ICONS.replay, fmt(t.stats.bufferSize), 'Ziel 50.000'));
     const games = S.state.models.current ? S.state.models.current.games : 0;
     el.appendChild(metric(games >= 10 ? 'Elo (belastbar)' : 'Elo (vorläufig)', ICONS.elo, fmt1(t.stats.currentElo), `± ${fmt(t.stats.currentRd)} · ${fmt(games)} Partien`, true));
-    el.appendChild(metric('CPU', ICONS.pulse, `${t.system.cpuPct}%`, `${t.system.cpus} Kerne · Last ${t.system.load1}`));
+    el.appendChild(
+      metric(
+        'CPU',
+        ICONS.pulse,
+        `${t.system.cpuPct}%`,
+        `${fmt1(t.system.busyCores || 0)} von ${t.system.cpus} Kernen · Last ${t.system.load1}`,
+      ),
+    );
     el.appendChild(metric('RAM', ICONS.boards, `${fmt(t.system.rssMb)} MB`, `${fmt(t.system.freeMemMb)} MB frei`));
   }
 
@@ -493,11 +500,31 @@
       head.className = 'mini-head';
       const title = document.createElement('div');
       title.className = 'mini-title-b';
-      title.innerHTML = `Brett ${b.id} <span>${b.kind === 'practice' ? 'Übung' : b.kind === 'correction' ? 'Korrektur' : 'Analyse'}</span>`;
+      title.innerHTML = `Brett ${b.id} <span>${b.kind === 'practice' ? 'Übung' : b.kind === 'correction' ? 'Korrektur' : 'Analyse'}${b.user ? ' · eigenes' : ''}</span>`;
       const badge = document.createElement('span');
       badge.className = 'badge live';
       badge.textContent = '● läuft';
-      head.append(title, badge);
+      head.append(title);
+      if (b.user) {
+        const del = document.createElement('button');
+        del.className = 'mini-x';
+        del.type = 'button';
+        del.title = 'Eigenes Brett entfernen';
+        del.textContent = '×';
+        del.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          if (!window.confirm('Eigenes Brett entfernen?')) return;
+          try {
+            await api(`/api/boards/custom/${b.customId}`, { method: 'DELETE' });
+            toast('Eigenes Brett entfernt');
+            await refresh();
+          } catch (e) {
+            toast(e.message);
+          }
+        });
+        head.append(del);
+      }
+      head.append(badge);
       card.appendChild(head);
       card.appendChild(miniBoard(b.fen, { lastMove: b.moves.length ? b.moves[b.moves.length - 1] : null, turn: b.turn }));
       const purpose = document.createElement('div');
@@ -524,9 +551,11 @@
     const el = $('#corrections');
     el.innerHTML = '';
     const rows = t.corrections || [];
-    const open = rows.filter((r) => r.status === 'offen').length;
-    const totalOpen = t.planDetail.correctionStats.count;
-    $('#correctionsCount').textContent = `${totalOpen} offen`;
+    const stats = t.planDetail.correctionStats;
+    $('#correctionsCount').textContent = `${stats.count} offen`;
+    $('#correctionsRate').textContent = stats.count
+      ? `${stats.perSec || 0}/s · ${fmt(stats.tested)} geprüft`
+      : `${fmt(stats.tested)} geprüft · alle abgearbeitet`;
     if (!rows.length) {
       el.innerHTML = '<p class="note">Noch keine Fehler erkannt – die Analyse läuft mit.</p>';
       return;
@@ -960,6 +989,39 @@
       toast(e.message);
     } finally {
       $('#trainBtn').disabled = false;
+    }
+  });
+
+  // ---------------- Eigene Bretter ----------------
+  const addBoardForm = $('#addBoardForm');
+  let boardKind = 'practice';
+  $('#addBoardBtn').addEventListener('click', () => {
+    addBoardForm.hidden = !addBoardForm.hidden;
+    if (!addBoardForm.hidden) $('#boardFen').focus();
+  });
+  $$('#boardKindSeg button').forEach((b) =>
+    b.addEventListener('click', () => {
+      boardKind = b.dataset.kind;
+      $$('#boardKindSeg button').forEach((x) => x.classList.toggle('active', x === b));
+    }),
+  );
+  addBoardForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('#addBoardSubmit');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/boards', {
+        method: 'POST',
+        body: { kind: boardKind, fen: $('#boardFen').value.trim() },
+      });
+      $('#boardFen').value = '';
+      addBoardForm.hidden = true;
+      toast(res.active ? 'Brett hinzugefügt und gestartet' : 'Brett gespeichert – startet mit dem Training');
+      await refresh();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      btn.disabled = false;
     }
   });
 

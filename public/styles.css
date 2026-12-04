@@ -182,6 +182,26 @@ main { max-width: 1160px; margin: 0 auto; padding: clamp(.8rem, 2.4vw, 1.4rem); 
 .section-head h2 { font-size: 1rem; letter-spacing: -.01em; }
 .section-head span { color: var(--muted); font-size: .76rem; }
 .section-head.sub { margin-top: 1.4rem; }
+.head-actions { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; justify-content: flex-end; }
+.btn.small { padding: .32rem .6rem; font-size: .72rem; border-radius: 8px; }
+.add-board {
+  display: grid; gap: .55rem; background: var(--card); border: 1px solid var(--line);
+  border-radius: 14px; padding: .7rem; margin-bottom: .7rem;
+}
+.fen-input {
+  width: 100%; background: var(--bg-soft); border: 1px solid var(--line); color: var(--text);
+  border-radius: 9px; padding: .55rem .6rem; font-size: .76rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.fen-input::placeholder { color: var(--muted); }
+.add-board-foot { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; }
+.add-board-foot .note { margin: 0; }
+.add-board[hidden] { display: none; }
+.mini-x {
+  margin-left: auto; background: transparent; border: 1px solid var(--line); color: var(--muted);
+  width: 22px; height: 22px; border-radius: 6px; font-size: .8rem; line-height: 1; cursor: pointer;
+}
+.mini-x:hover { color: var(--text); border-color: var(--mint-line); }
 .section-head.sub h2 { font-size: .7rem; letter-spacing: .14em; text-transform: uppercase; color: #a9bcb6; }
 
 /* ---------------- Bretter ---------------- */

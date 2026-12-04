@@ -116,7 +116,7 @@ export class Trainer {
       tournamentGames: 0,
       lastRates: { positionsPerSec: 0, movesPerSec: 0, stepsPerSec: 0 },
     };
-    this.rateMarker = { t: now(), positions: 0, moves: 0, steps: 0 };
+    this.rateMarker = { t: now(), positions: 0, moves: 0, steps: 0, corrections: 0 };
     this.lastTick = now();
     this.tickCost = [];
     this.cpuPrev = process.cpuUsage();
@@ -131,6 +131,10 @@ export class Trainer {
     this.lastBatch = { ms: 0, positions: 0, ts: 0 };
     this.positionsSinceStep = 0;
     this.cloneSnapshotAt = 0;
+    this.correctionQueue = [];
+    this.correctionRefillAt = 0;
+    this.correctionDrained = 0;
+    this.customBoardLimit = 12;
   }
 
   // ---------- Modelle ----------
@@ -250,7 +254,65 @@ export class Trainer {
 
   // ---------- Bretter ----------
   seedBoards() {
-    for (let i = 0; i < this.boardTarget; i++) this.spawnBoard(this.pickKind());
+    // Vom Nutzer gespeicherte Bretter zuerst, damit sie sicher laufen.
+    let active = 0;
+    for (const c of stmt.listCustomBoards.all()) {
+      if (active >= this.customBoardLimit) break;
+      if (c.fen) {
+        try {
+          const probe = new Board(c.fen);
+          if (probe.status() || !probe.legalMoves().length) continue;
+        } catch {
+          continue;
+        }
+      }
+      this.spawnBoard(c.kind, { startFen: c.fen, user: true, customId: c.id });
+      active++;
+    }
+    while (this.boards.length < this.boardTarget) this.spawnBoard(this.pickKind());
+  }
+
+  /** Eigenes Brett anlegen und dauerhaft speichern (optional mit FEN). */
+  addBoard(kind, fen) {
+    if (!['practice', 'correction', 'analysis'].includes(kind)) throw new Error('Unbekannte Brettart');
+    let startFen = null;
+    const text = typeof fen === 'string' ? fen.trim() : '';
+    if (text) {
+      // Erst das Format prüfen: new Board() akzeptiert sonst still eine leere Stellung.
+      if (!/^([rnbqkpRNBQKP1-8]+\/){7}[rnbqkpRNBQKP1-8]+\s+[wb]\s+(-|[KQkq]{1,4})\s+(-|[a-h][36])\s+\d+\s+\d+$/.test(text)) {
+        throw new Error('FEN ist ungültig (Format: Figuren Zugrecht Rochade En-passant Halbzüge Zugnummer)');
+      }
+      let probe;
+      try {
+        probe = new Board(text);
+      } catch {
+        throw new Error('FEN ist ungültig');
+      }
+      if (probe.status()) throw new Error('Stellung ist bereits beendet');
+      if (!probe.legalMoves().length) throw new Error('Stellung hat keine legalen Züge');
+      startFen = probe.toFen();
+    }
+    const stored = stmt.listCustomBoards.all().length;
+    if (stored >= this.customBoardLimit * 4) throw new Error(`Höchstens ${this.customBoardLimit * 4} eigene Bretter speichern`);
+    const customId = Number(stmt.insertCustomBoard.run(kind, startFen, now()).lastInsertRowid);
+    let boardId = null;
+    if (this.running && this.boards.filter((b) => b.user).length < this.customBoardLimit) {
+      boardId = this.spawnBoard(kind, { startFen, user: true, customId }).id;
+    }
+    addEvent('board', { text: 'Eigenes Brett hinzugefügt' });
+    return { boardId, customId, active: boardId !== null, stored: stored + 1 };
+  }
+
+  /** Eigenes Brett wieder entfernen (Speicher und laufende Bretter). */
+  removeCustomBoard(id) {
+    const numeric = Number(id);
+    if (!Number.isInteger(numeric) || numeric <= 0) throw new Error('Brett nicht gefunden');
+    const before = stmt.listCustomBoards.all().length;
+    stmt.deleteCustomBoard.run(numeric);
+    if (stmt.listCustomBoards.all().length === before) throw new Error('Brett nicht gefunden');
+    this.boards = this.boards.filter((b) => b.customId !== numeric);
+    addEvent('board', { text: 'Eigenes Brett entfernt' });
+    return { removed: true };
   }
 
   /** Verteilung der Bretter aus der tatsächlichen Fehlerlage. */
@@ -300,8 +362,10 @@ export class Trainer {
     return { board: b, startFen: b.toFen() };
   }
 
-  spawnBoard(kind) {
-    const { board, correction, startFen } = this.randomStartBoard(kind);
+  spawnBoard(kind, opts = {}) {
+    const { board, correction, startFen } = opts.startFen
+      ? { board: new Board(opts.startFen), startFen: opts.startFen }
+      : this.randomStartBoard(kind);
     const id = ++this.boardSeq;
     const practiceStyles = ['aggressiv', 'positionell', 'ausgeglichen', 'taktisch'];
     const boardState = {
@@ -313,8 +377,11 @@ export class Trainer {
       startedAt: now(),
       score: 0,
       depth: 0,
-      purpose:
-        kind === 'practice'
+      user: Boolean(opts.user),
+      customId: opts.customId ?? null,
+      purpose: opts.user
+        ? `Eigenes ${kind === 'practice' ? 'Übungsbrett' : kind === 'correction' ? 'Korrekturbrett' : 'Analysebrett'}`
+        : kind === 'practice'
           ? `Übung: ${practiceStyles[id % practiceStyles.length]}`
           : kind === 'correction'
             ? 'Korrektur: Fehler erneut prüfen'
@@ -327,6 +394,35 @@ export class Trainer {
     };
     this.boards.push(boardState);
     return boardState;
+  }
+
+  /**
+   * Arbeitet offene Korrekturen mit dem aktuellen Netz ab: jede Stellung wird
+   * erneut gesucht und als geprüft/behoben markiert. Kleines Zeitbudget pro
+   * Aufruf, damit Training, Turnier und Webserver weiterlaufen.
+   */
+  drainCorrections(budgetMs = 12) {
+    const t0 = now();
+    let checked = 0;
+    while (now() - t0 < budgetMs) {
+      if (!this.correctionQueue.length) {
+        if (now() - this.correctionRefillAt < 1500) break;
+        this.correctionQueue = stmt.correctionQueue.all(300);
+        this.correctionRefillAt = now();
+        if (!this.correctionQueue.length) break;
+      }
+      const c = this.correctionQueue.shift();
+      const cfg = { ...levelConfig(9), depth: 2, timeMs: 12, noise: 0, blunder: 0, useNet: true };
+      const res = this.nnSearcher.search(c.fen, cfg, { timeMs: 12 });
+      if (!res) continue;
+      const better = res.uci === c.best || Math.abs(res.score) < 80;
+      stmt.markCorrection.run(better ? 1 : 0, c.id);
+      this.stats.correctionsTested++;
+      if (better) this.stats.correctionsFixed++;
+      this.correctionDrained++;
+      checked++;
+    }
+    return checked;
   }
 
   boardConfig(b) {
@@ -405,7 +501,12 @@ export class Trainer {
     });
     this.stats.games++;
     this.boards = this.boards.filter((x) => x !== b);
-    if (this.boards.length < this.boardTarget) this.spawnBoard(this.pickKind());
+    if (b.user) {
+      // Eigene Bretter bleiben bestehen und starten nach Partieende neu.
+      this.spawnBoard(b.kind, { startFen: b.startFen, user: true, customId: b.customId });
+    } else if (this.boards.length < this.boardTarget) {
+      this.spawnBoard(this.pickKind());
+    }
     if (Math.random() < 0.25)
       addEvent('board', {
         text: `${b.purpose} beendet: ${result} (${status}) nach ${b.moves.length} Zügen`,
@@ -808,6 +909,9 @@ export class Trainer {
         this.advanceBoard(b);
       }
 
+      // Offene Korrekturen laufen kontinuierlich mit, bis der Rückstand leer ist.
+      if (this.tickNo % 2 === 0) this.drainCorrections(12);
+
       if (now() - this.lastTrainAt > 900) {
         this.trainStep();
         this.lastTrainAt = now();
@@ -830,7 +934,8 @@ export class Trainer {
         this.tickCost = [];
       } else if (avg > 90 && this.boardTarget > 2) {
         this.boardTarget--;
-        const removed = this.boards.pop();
+        // Nur automatisch erzeugte Bretter verwerfen, nie eigene des Nutzers.
+        const removed = [...this.boards].reverse().find((x) => !x.user);
         if (removed) this.boards = this.boards.filter((x) => x !== removed);
         addEvent('load', { text: `Brettanzahl reduziert auf ${this.boardTarget} (Ø ${avg.toFixed(0)} ms/Tick)` });
         this.tickCost = [];
@@ -844,9 +949,16 @@ export class Trainer {
         positionsPerSec: Math.round((this.stats.positions - this.rateMarker.positions) / dt),
         movesPerSec: Math.round((this.stats.moves - this.rateMarker.moves) / dt),
         stepsPerSec: Number(((this.stats.steps - this.rateMarker.steps) / dt).toFixed(2)),
+        correctionsPerSec: Math.round((this.correctionDrained - this.rateMarker.corrections) / dt),
         boards: this.boards.length,
       };
-      this.rateMarker = { t: now(), positions: this.stats.positions, moves: this.stats.moves, steps: this.stats.steps };
+      this.rateMarker = {
+        t: now(),
+        positions: this.stats.positions,
+        moves: this.stats.moves,
+        steps: this.stats.steps,
+        corrections: this.correctionDrained,
+      };
     }
 
     this.lastTick = now();
@@ -858,13 +970,20 @@ export class Trainer {
     const load = os.loadavg();
     const cpus = os.cpus().length;
     const nowT = now();
-    const cpu = process.cpuUsage(this.cpuPrev);
-    const dt = (nowT - this.cpuPrevTime) / 1000;
-    this.cpuPrev = process.cpuUsage();
-    this.cpuPrevTime = nowT;
-    const cpuPct = dt > 0 ? clamp(Math.round(((cpu.user + cpu.system) / 1000 / dt / cpus) * 100), 0, 100) : 0;
+    // Gleitendes Fenster statt Momentaufnahme: sonst schwankt der Wert bei
+    // jedem Aufruf, weil getState beim Livestream mehrmals pro Sekunde läuft.
+    if (!this.cpuSample) this.cpuSample = { t: nowT, usage: process.cpuUsage() };
+    const dt = (nowT - this.cpuSample.t) / 1000;
+    if (dt >= 0.5) {
+      const used = process.cpuUsage(this.cpuSample.usage);
+      this.cpuBusyCores = Number(((used.user + used.system) / 1e6 / dt).toFixed(2));
+      this.cpuSample = { t: nowT, usage: process.cpuUsage() };
+    }
+    const busyCores = this.cpuBusyCores || 0;
+    const cpuPct = clamp(Math.round((busyCores / cpus) * 100), 0, 100);
     return {
       cpus,
+      busyCores,
       load1: Number(load[0].toFixed(2)),
       cpuPct,
       rssMb: Math.round(mem.rss / 1024 / 1024),
@@ -938,6 +1057,7 @@ export class Trainer {
       }))
       .sort((a, b) => b.share - a.share);
     const corrStats = stmt.correctionStats.get();
+    const openCorrections = stmt.countCorrections.get().n;
     const corrections = stmt.recentCorrections.all(20).map((r) => {
       let san = this.correctionSanCache.get(r.id);
       if (!san) {
@@ -989,6 +1109,8 @@ export class Trainer {
           score: b.score,
           depth: b.depth,
           purpose: b.purpose,
+          user: Boolean(b.user),
+          customId: b.customId ?? null,
           modelVersion: b.modelVersion,
           durationMs: now() - b.startedAt,
         })),
@@ -1020,7 +1142,20 @@ export class Trainer {
           bufferSize: this.buffer.length,
         },
         plan,
-        planDetail: { planned, actual, insights, weaknesses, correctionStats: { count: corrStats.n, avgLoss: Math.round(corrStats.avg || 0) } },
+        planDetail: {
+          planned,
+          actual,
+          insights,
+          weaknesses,
+          correctionStats: {
+            count: openCorrections,
+            total: corrStats.n,
+            avgLoss: Math.round(corrStats.avg || 0),
+            perSec: this.stats.lastRates.correctionsPerSec || 0,
+            tested: this.stats.correctionsTested,
+            fixed: this.stats.correctionsFixed,
+          },
+        },
         corrections,
         tick: this.tickNo,
         batch: this.lastBatch,
