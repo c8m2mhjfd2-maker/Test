@@ -7,6 +7,12 @@
     "enabled": true
   },
 
+  // Statische Dateien aus public/ werden direkt ausgeliefert;
+  // alles andere (z. B. /api/*) geht an den Worker.
+  "assets": {
+    "directory": "./public"
+  },
+
   // D1: Nach `npm run db:create` die ausgegebene database_id hier eintragen.
   "d1_databases": [
     {

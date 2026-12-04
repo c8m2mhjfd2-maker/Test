@@ -9,7 +9,8 @@ function apiError(message, status = 400) {
 }
 
 const ROUTES = {
-  "GET /": "Diese Übersicht",
+  "GET /": "Statische Startseite aus public/",
+  "GET /api": "Diese Übersicht",
   "GET /api/health": "Status von D1 (DB) und R2 (FILES)",
   "GET /api/messages?limit=50": "Nachrichten aus D1 lesen",
   'POST /api/messages': 'Nachricht in D1 anlegen, Body: { "name": "...", "text": "..." }',
@@ -113,7 +114,7 @@ export default {
     }
 
     try {
-      if (method === "GET" && pathname === "/") {
+      if (method === "GET" && pathname === "/api") {
         return json({ name: "klasse-7-1", routes: ROUTES });
       }
 

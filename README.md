@@ -8,7 +8,7 @@ Das Repo wurde geleert; übrig geblieben ist nur dieses Grundgerüst.
 | Pfad | Inhalt |
 | --- | --- |
 | `src/index.js` | Worker mit Healthcheck, D1- und R2-Endpunkten |
-| `wrangler.jsonc` | Worker-Konfiguration inkl. `d1_databases` und `r2_buckets` |
+| `wrangler.jsonc` | Worker-Konfiguration inkl. `d1_databases`, `r2_buckets` und statischen Assets |
 | `migrations/0001_init.sql` | D1-Schema (`messages`) |
 | `public/` | Statische Seite für GitHub Pages |
 | `.github/workflows/pages.yml` | Workflow, der `public/` auf GitHub Pages veröffentlicht |
@@ -49,6 +49,22 @@ npx wrangler login
    npm run deploy
    ```
 
+## Cloudflare-Hosting
+
+Der Worker liefert die Dateien aus `public/` als statische Assets aus und
+beantwortet zusätzlich `/api/*` – Seite und API laufen damit unter einer Domain.
+
+```bash
+npx wrangler login          # einmalig
+npm run db:create           # ausgegebene database_id in wrangler.jsonc eintragen
+npm run files:create
+npm run db:migrate:remote
+npm run deploy              # https://klasse-7-1.<subdomain>.workers.dev
+```
+
+Eigene Domain: Dashboard → *Workers & Pages → klasse-7-1 → Settings →
+Domains & Routes* hinzufügen (die DNS-Zone muss bei Cloudflare liegen).
+
 ## GitHub Pages
 
 `public/` ist die statische Seite. Der Workflow `.github/workflows/pages.yml`
@@ -67,7 +83,8 @@ Pages-Einstellungen hinterlegen.
 
 | Methode & Pfad | Zweck |
 | --- | --- |
-| `GET /` | Übersicht aller Routen |
+| `GET /` | Statische Startseite aus `public/` |
+| `GET /api` | Übersicht aller Routen |
 | `GET /api/health` | Prüft D1- und R2-Binding |
 | `GET /api/messages?limit=50` | Nachrichten aus D1 |
 | `POST /api/messages` | Nachricht anlegen, `{"name":"…","text":"…"}` |
