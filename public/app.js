@@ -694,15 +694,22 @@
   }
 
   function setupCanvas(canvas) {
-    const dpr = window.devicePixelRatio || 1;
-    const w = canvas.clientWidth || 400;
-    const h = Number(canvas.getAttribute('height')) || 150;
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
-    canvas.style.height = `${h}px`;
+    // Höhe einmalig aus dem Markup lesen und merken: canvas.height würde sonst
+    // das Attribut überschreiben und bei jedem Zeichnen weiter wachsen lassen.
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (!canvas.dataset.baseHeight) {
+      canvas.dataset.baseHeight = String(Number(canvas.getAttribute('height')) || 150);
+    }
+    const baseH = Number(canvas.dataset.baseHeight);
+    const w = Math.max(1, Math.round(canvas.clientWidth || 400));
+    const pxW = Math.round(w * dpr);
+    const pxH = Math.round(baseH * dpr);
+    if (canvas.width !== pxW) canvas.width = pxW;
+    if (canvas.height !== pxH) canvas.height = pxH;
+    canvas.style.height = `${baseH}px`;
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    return { ctx, w, h };
+    return { ctx, w, h: baseH };
   }
 
   function drawElo(series) {
