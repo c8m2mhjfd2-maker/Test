@@ -1,0 +1,10 @@
+# Domain eintragen (z. B. chess-arena.duckdns.org), Caddy holt HTTPS automatisch.
+# Passwort-Hash erzeugen: caddy hash-password --plaintext 'dein-passwort'
+chess-arena.duckdns.org {
+	basic_auth {
+		labor $2a$14$ersetzen.mit.eigenem.hash
+	}
+
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3000
+}

@@ -1,0 +1,19 @@
+services:
+  app:
+    build:
+      context: ..
+    image: chess-arena:latest
+    container_name: chess-arena
+    restart: unless-stopped
+    environment:
+      CHESS_DATA_DIR: /data
+      BOARD_TARGET: "8"
+      TZ: Europe/Berlin
+    ports:
+      # Nur lokal veröffentlichen; Caddy auf dem Host macht HTTPS davor.
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - chess_data:/data
+
+volumes:
+  chess_data:
