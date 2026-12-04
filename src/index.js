@@ -1,3 +1,5 @@
+import { SCHEMA_STATEMENTS } from "./schema.js";
+
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
 function json(data, status = 200) {
@@ -20,7 +22,24 @@ const ROUTES = {
   "DELETE /api/files/<key>": "Objekt aus R2 löschen",
 };
 
+let schemaReady;
+
+// Legt Tabelle und Index einmal pro Isolate an (CREATE ... IF NOT EXISTS).
+async function ensureSchema(env) {
+  if (!schemaReady) {
+    schemaReady = env.DB.batch(SCHEMA_STATEMENTS.map((statement) => env.DB.prepare(statement))).catch(
+      (error) => {
+        schemaReady = undefined;
+        throw error;
+      }
+    );
+  }
+  return schemaReady;
+}
+
 async function handleMessages(request, env, url) {
+  await ensureSchema(env);
+
   if (request.method === "GET") {
     const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 50, 1), 200);
     const { results } = await env.DB.prepare(

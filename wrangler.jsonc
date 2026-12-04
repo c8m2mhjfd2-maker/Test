@@ -13,21 +13,18 @@
     "directory": "./public"
   },
 
-  // D1: Nach `npm run db:create` die ausgegebene database_id hier eintragen.
+  // Bewusst ohne database_id / database_name: Cloudflare legt die Datenbank
+  // beim ersten Deploy automatisch an und verbindet sie dauerhaft mit dem Worker.
   "d1_databases": [
     {
-      "binding": "DB",
-      "database_name": "klasse-7-1-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
-      "migrations_dir": "migrations"
+      "binding": "DB"
     }
   ],
 
-  // R2: Nach `npm run files:create` ist der Bucket-Name hier bereits korrekt.
+  // Bewusst ohne bucket_name: Der R2-Bucket wird ebenfalls automatisch erzeugt.
   "r2_buckets": [
     {
-      "binding": "FILES",
-      "bucket_name": "klasse-7-1-files"
+      "binding": "FILES"
     }
   ]
 }
