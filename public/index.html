@@ -3,46 +3,87 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Klasse 7/1</title>
+<title>Schach Arena</title>
+<meta name="description" content="Schach Arena – Partien, Rangliste und Analysen an einem Ort.">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 
-<header>
-    <h1>Klasse 7/1</h1>
-    <p>Statische Seite, veröffentlicht über GitHub Pages</p>
+<header class="site-header">
+    <a class="brand" href="#top">
+        <span class="brand-mark">♞</span>
+        <span>Schach&nbsp;Arena</span>
+    </a>
+    <nav>
+        <a href="#arena">Arena</a>
+        <a href="#technik">Technik</a>
+        <a href="#api">API</a>
+    </nav>
 </header>
 
-<main>
-    <section>
-        <h2>Über diese Seite</h2>
-        <p>
-            Der Inhalt dieses Verzeichnisses (<code>public/</code>) wird von GitHub Pages
-            ausgeliefert. Der Workflow <code>.github/workflows/pages.yml</code> übernimmt
-            das Veröffentlichen bei jedem Push auf <code>main</code>.
-        </p>
+<main id="top">
+
+    <section class="hero" id="arena">
+        <div class="hero-text">
+            <p class="eyebrow">Neu aufgebaut</p>
+            <h1>Schach Arena</h1>
+            <p class="lead">
+                Ein Ort für Partien, Ranglisten und Analysen. Die Seite läuft auf
+                Cloudflare Workers, die Daten liegen in D1, Dateien in R2.
+            </p>
+            <p class="hint">
+                Diese Startseite ist der Platzhalter für das neue Projekt – Inhalte
+                und Funktionen kommen als Nächstes dazu.
+            </p>
+        </div>
+
+        <div class="board-wrap" aria-hidden="true">
+            <div class="board">
+                <span class="piece black" style="--file: 0; --rank: 0">♜</span>
+                <span class="piece black" style="--file: 5; --rank: 0">♞</span>
+                <span class="piece black" style="--file: 3; --rank: 1">♟</span>
+                <span class="piece white" style="--file: 2; --rank: 3">♙</span>
+                <span class="piece white" style="--file: 6; --rank: 5">♘</span>
+                <span class="piece white" style="--file: 4; --rank: 7">♔</span>
+            </div>
+        </div>
     </section>
 
-    <section>
-        <h2>Inhalte</h2>
-        <p>
-            Platzhalter: Hier können Infos, Termine und Hausaufgaben für die Klasse
-            eingetragen werden.
-        </p>
+    <section class="cards">
+        <article>
+            <h2>Partien</h2>
+            <p>Platz für laufende und abgeschlossene Partien mit Datum und Ergebnis.</p>
+        </article>
+        <article>
+            <h2>Rangliste</h2>
+            <p>Punkte und Platzierungen der Spielerinnen und Spieler auf einen Blick.</p>
+        </article>
+        <article>
+            <h2>Analysen</h2>
+            <p>Stellungen kommentieren, Zugfolgen festhalten und später nachlesen.</p>
+        </article>
     </section>
 
-    <section>
-        <h2>Dynamische Teile</h2>
-        <p>
-            Datenbank und Dateien laufen auf Cloudflare Workers mit D1 und R2.
-            GitHub Pages liefert nur statische Dateien aus; die API-Endpunkte stehen
-            in der <code>README.md</code>.
-        </p>
+    <section id="technik">
+        <h2>Technik</h2>
+        <ul class="stack">
+            <li><strong>Frontend:</strong> statische Seite in <code>public/</code> – läuft auf GitHub Pages und auf Cloudflare.</li>
+            <li><strong>Backend:</strong> Cloudflare Worker in <code>src/index.js</code>.</li>
+            <li><strong>Datenbank:</strong> D1 über das Binding <code>DB</code>.</li>
+            <li><strong>Dateien:</strong> R2 über das Binding <code>FILES</code>.</li>
+        </ul>
     </section>
+
+    <section id="api">
+        <h2>API</h2>
+        <p>Der Worker beantwortet <code>GET /api</code> mit einer Übersicht und <code>/api/health</code> mit dem Status von Datenbank und Bucket.</p>
+        <p class="hint">Datenbank und Bucket legt Cloudflare beim ersten Deploy automatisch an.</p>
+    </section>
+
 </main>
 
 <footer>
-    © 2026 Klasse 7/1
+    © 2026 Schach Arena
 </footer>
 
 </body>

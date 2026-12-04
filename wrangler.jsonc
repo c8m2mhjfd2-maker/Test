@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "klasse-7-1",
+  "name": "schach-arena",
   "main": "src/index.js",
   "compatibility_date": "2026-12-04",
   "observability": {

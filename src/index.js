@@ -134,7 +134,7 @@ export default {
 
     try {
       if (method === "GET" && pathname === "/api") {
-        return json({ name: "klasse-7-1", routes: ROUTES });
+        return json({ name: "schach-arena", routes: ROUTES });
       }
 
       if (method === "GET" && pathname === "/api/health") {
