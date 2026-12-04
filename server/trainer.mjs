@@ -135,6 +135,14 @@ export class Trainer {
     this.correctionRefillAt = 0;
     this.correctionDrained = 0;
     this.customBoardLimit = 12;
+    this.correctionPoolCache = [];
+    this.correctionPoolAt = 0;
+    this.valSet = [];
+    this.valLoss = null;
+    this.supervisedCache = null;
+    this.supervisedAt = 0;
+    this.paramNorm = null;
+    this.benchmarkCache = null;
   }
 
   // ---------- Modelle ----------
@@ -207,6 +215,7 @@ export class Trainer {
     this.buffer = rows.map((r) => ({
       fen: r.fen,
       move: r.move,
+      best: r.best_move && r.best_move !== r.move ? r.best_move : null,
       score: r.score ?? 0,
       source: r.source,
     }));
@@ -217,6 +226,8 @@ export class Trainer {
     if (this.running) return this.getState();
     this.initModels();
     if (!this.buffer.length) this.loadBuffer();
+    if (!this.valSet.length) this.buildValSet();
+    this.supervisedEval();
     this.running = true;
     this.startedAt = now();
     setSetting('training_running', true);
@@ -474,6 +485,8 @@ export class Trainer {
       if (j && j.best !== res.uci && j.loss > 150) {
         this.saveCorrection(beforeFen, res.uci, j.best, Math.min(j.loss, 1500), b.modelVersion);
       }
+      // Tiefen-Suche als echtes Policy-Ziel für spätere Trainingsschritte merken.
+      if (j && j.best) stmt.setPositionBest.run(j.best, beforeFen, res.uci);
     }
 
   }
@@ -514,7 +527,7 @@ export class Trainer {
   }
 
   recordPosition(fen, move, score, source, value) {
-    const entry = { fen, move, score, source, value };
+    const entry = { fen, move, best: null, score, source, value };
     this.buffer.push(entry);
     if (this.buffer.length > 50000) this.buffer.shift();
     this.bufferFlush.push(entry);
@@ -567,33 +580,82 @@ export class Trainer {
   }
 
   // ---------- Training ----------
+  /** Feste Validierungsmenge: misst Lernen, ohne dass diese Positionen trainieren. */
+  buildValSet() {
+    this.valSet = [];
+    if (this.buffer.length < 24) return;
+    const size = Math.min(160, Math.floor(this.buffer.length * 0.02) + 40);
+    for (let i = 0; i < size; i++) {
+      const sample = this.makeSample(this.buffer[Math.floor(Math.random() * this.buffer.length)]);
+      if (sample) this.valSet.push(sample);
+    }
+  }
+
+  /** Eine Buffer-Position in einen Trainingsdatensatz umwandeln (Engine-Ziel bevorzugt). */
+  makeSample(p) {
+    try {
+      const b = new Board(p.fen);
+      const legal = b.legalMoves();
+      if (!legal.length) return null;
+      const idxs = legal.map((m) => policyIndex(m));
+      const targetUci = p.best || p.move;
+      const ti = targetUci ? legal.findIndex((m) => uci(m) === targetUci) : -1;
+      if (ti < 0) return null;
+      return {
+        x: encodeFen(p.fen),
+        idxs,
+        target: idxs[ti],
+        value: clamp(p.value ?? 0, -1, 1),
+        // Policy nur trainieren, wenn ein Engine-Bestzug als Ziel vorliegt.
+        policy: Boolean(p.best),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  correctionPool() {
+    if (now() - this.correctionPoolAt > 60000) {
+      this.correctionPoolCache = stmt.randomCorrections.all(200);
+      this.correctionPoolAt = now();
+    }
+    return this.correctionPoolCache;
+  }
+
+  /** Korrekturstellung mit Engine-Bestzug als Policy-Ziel (überwachtes Lernen). */
+  correctionSample(c) {
+    try {
+      const b = new Board(c.fen);
+      const legal = b.legalMoves();
+      const idxs = legal.map((m) => policyIndex(m));
+      const ti = legal.findIndex((m) => uci(m) === c.best);
+      if (ti < 0) return null;
+      return { x: encodeFen(c.fen), idxs, target: idxs[ti], value: 0, policy: true };
+    } catch {
+      return null;
+    }
+  }
+
   trainStep() {
     if (this.buffer.length < 24) return null;
     const batch = [];
-    const size = Math.min(16, this.buffer.length);
+    const size = 16;
+    const pool = this.correctionPool();
     for (let i = 0; i < size; i++) {
-      const p = this.buffer[Math.floor(Math.random() * this.buffer.length)];
-      try {
-        const b = new Board(p.fen);
-        const legal = b.legalMoves();
-        if (!legal.length) continue;
-        const idxs = legal.map((m) => policyIndex(m));
-        const playedIdx = p.move ? legal.findIndex((m) => uci(m) === p.move) : -1;
-        const ti = playedIdx >= 0 ? playedIdx : Math.floor(Math.random() * legal.length);
-        batch.push({
-          x: encodeFen(p.fen),
-          idxs,
-          target: idxs[ti],
-          value: clamp(p.value ?? 0, -1, 1),
-        });
-      } catch {
-        /* Position überspringen */
+      // Jeder vierte Datensatz ist eine echte Korrektur mit Engine-Bestzug.
+      if (pool.length && i % 4 === 3) {
+        const sample = this.correctionSample(pool[Math.floor(Math.random() * pool.length)]);
+        if (sample) batch.push(sample);
+        continue;
       }
+      const sample = this.makeSample(this.buffer[Math.floor(Math.random() * this.buffer.length)]);
+      if (sample) batch.push(sample);
     }
     if (!batch.length) return null;
-    const lr = 0.0015 * Math.pow(0.9995, this.stats.steps);
+    // Lernrate langsam abklingen lassen, damit auch späte Schritte noch etwas bewegen.
+    const lr = Math.max(0.00045, 0.0012 * Math.pow(0.99985, this.stats.steps));
     const start = now();
-    const res = this.net.trainBatch(batch, Math.max(0.0002, lr));
+    const res = this.net.trainBatch(batch, lr);
     const ms = now() - start;
     this.stats.steps++;
     this.stepsSinceSnapshot++;
@@ -610,8 +672,36 @@ export class Trainer {
     this.lastBatch = { ms, positions: entry.positions, batch: batch.length, ts: entry.ts };
     this.loss.push(entry);
     if (this.loss.length > 120) this.loss.shift();
+    // Validierung ohne Update: zeigt, ob das Netz allgemein besser wird.
+    if (this.stats.steps % 20 === 0 && this.valSet.length) {
+      const v = this.net.lossFor(this.valSet);
+      if (v) {
+        this.valLoss = Number(v.loss.toFixed(4));
+        this.paramNorm = Number(this.net.paramNorm().toFixed(3));
+      }
+    }
     if (this.stats.steps % 200 === 0) {
       addEvent('train', { text: `Trainingsschritt ${this.stats.steps}, Loss ${res.loss.toFixed(4)}` });
+    }
+    // Stärke-Verlauf automatisch messen (alle 400 Schritte), damit Fortschritt prüfbar ist.
+    if (this.stats.steps % 400 === 0) {
+      try {
+        const bench = this.benchmark();
+        if (bench) {
+          const history = this.readBenchmarkHistory();
+          history.push(bench);
+          setSetting('benchmark_history', JSON.stringify(history.slice(-20)));
+          this.benchmarkCache = bench;
+        }
+        const sup = this.supervisedEval();
+        if (sup) {
+          const shr = JSON.parse(getSetting('supervised_history') || '[]');
+          shr.push({ step: this.stats.steps, top1: sup.top1, count: sup.count, ts: sup.ts });
+          setSetting('supervised_history', JSON.stringify(shr.slice(-20)));
+        }
+      } catch {
+        /* Messung darf das Training nicht stoppen */
+      }
     }
     if (this.stepsSinceSnapshot >= this.snapshotEverySteps) this.snapshot(false);
     if (now() - this.lastSavedParamsAt > 60000) this.persistCurrent(false);
@@ -663,10 +753,42 @@ export class Trainer {
     return id;
   }
 
+  /** Turnier-Klon atomar auf den aktuellen Trainingsstand bringen. */
+  updateCloneFromCurrent() {
+    if (!this.currentModel) return null;
+    const cloneModel = modelByRole('clone');
+    const meta = { source: this.currentModel.id, steps: this.stats.steps, snapshotAt: now() };
+    const buf = Buffer.from(this.net.toBuffer());
+    if (cloneModel) {
+      db.prepare('UPDATE models SET params=?, meta=? WHERE id=?').run(buf, JSON.stringify(meta), cloneModel.id);
+    } else {
+      insertModel({
+        id: uid('clone'),
+        role: 'clone',
+        name: 'V aktuell Klon',
+        kind: 'nn',
+        parent_id: this.currentModel.id,
+        created_at: now(),
+        elo: this.currentModel.elo,
+        rd: this.currentModel.rd,
+        meta,
+        params: buf,
+      });
+    }
+    this.cloneSnapshotAt = now();
+    addEvent('model', { text: `Turnier-Klon auf v${this.stats.steps} aktualisiert` });
+    return meta.steps;
+  }
+
   // ---------- Turnier ----------
   startTournamentGame() {
     const current = modelByRole('current');
-    const cloneModel = modelByRole('clone');
+    // 5-Minuten-Regel: ein veralteter Klon wird vor der Partie ersetzt.
+    let cloneModel = modelByRole('clone');
+    if (!cloneModel || now() - (cloneModel.meta.snapshotAt || 0) >= 5 * 60 * 1000) {
+      this.updateCloneFromCurrent();
+      cloneModel = modelByRole('clone');
+    }
     const v0 = modelByRole('v0');
     let frozen;
     let cloneId = cloneModel && cloneModel.id;
@@ -712,7 +834,6 @@ export class Trainer {
     };
     this.cloneSearcher.setNet(frozen);
     this.tournament = t;
-    this.cloneSnapshotAt = now();
     saveGame({
       id: gameId,
       kind: 'tournament',
@@ -741,7 +862,7 @@ export class Trainer {
       return;
     }
     // Turnier läuft sichtbar, aber gedrosselt, damit die Trainingsbretter nicht blockieren.
-    if (now() - (this.lastTournamentMove || 0) < 550) return;
+    if (now() - (this.lastTournamentMove || 0) < 900) return;
     this.lastTournamentMove = now();
     const isCloneTurn = (t.board.turn === WHITE) === t.cloneWhite;
     const cfg = { ...levelConfig(9), depth: 3, timeMs: 60, noise: 0, blunder: 0, useNet: isCloneTurn };
@@ -801,17 +922,14 @@ export class Trainer {
     this.tournament = null;
     this.checkChampion(result);
 
-    // Nächste Partie erst mit neuem Snapshot, wenn seit dem letzten genug Training lief.
-    const trained = now() - (this.cloneSnapshotAt || this.lastSnapshotAt);
-    if (trained >= 5 * 60 * 1000 || this.stepsSinceSnapshot >= this.snapshotEverySteps) {
-      const cloneModel = modelByRole('clone');
-      if (cloneModel) db.prepare('DELETE FROM models WHERE id=?').run(cloneModel.id);
-      this.snapshot(true);
-      this.startTournamentGame();
-    } else {
-      // Ohne neue Snapshot-Grundlage bleibt derselbe Klon aktiv (fairer Vergleich).
-      this.startTournamentGame();
+    // Neues Wissen erst nach mindestens 5 Minuten Training in den Klon übertragen.
+    const cloneNow = modelByRole('clone');
+    const cloneAge = cloneNow ? now() - (cloneNow.meta.snapshotAt || 0) : Infinity;
+    if (cloneAge >= 5 * 60 * 1000) {
+      this.snapshot(true); // archivierte Modellversion
+      this.updateCloneFromCurrent();
     }
+    this.startTournamentGame();
   }
 
   checkChampion(result) {
@@ -877,6 +995,43 @@ export class Trainer {
     );
   }
 
+  /** Trefferquote auf zurückgehaltenen Korrekturstellungen (nie trainiert). */
+  supervisedEval() {
+    if (this.supervisedCache && now() - this.supervisedAt < 60000) return this.supervisedCache;
+    const rows = stmt.correctionsEval.all();
+    let hit = 0;
+    let count = 0;
+    for (const c of rows) {
+      try {
+        const b = new Board(c.fen);
+        const legal = b.legalMoves();
+        if (!legal.length) continue;
+        const { probs } = this.net.policy(
+          encodeFen(c.fen),
+          legal.map((m) => policyIndex(m)),
+        );
+        let bi = 0;
+        for (let i = 1; i < probs.length; i++) if (probs[i] > probs[bi]) bi = i;
+        if (uci(legal[bi]) === c.best) hit++;
+        count++;
+      } catch {
+        /* Stellung überspringen */
+      }
+    }
+    const out = count ? { top1: Number((hit / count).toFixed(3)), hit, count, ts: now() } : null;
+    this.supervisedCache = out;
+    this.supervisedAt = now();
+    return out;
+  }
+
+  readBenchmarkHistory() {
+    try {
+      return JSON.parse(getSetting('benchmark_history') || '[]');
+    } catch {
+      return [];
+    }
+  }
+
   benchmark() {
     const positions = BENCHMARK;
     let totalLoss = 0;
@@ -912,7 +1067,8 @@ export class Trainer {
       // Offene Korrekturen laufen kontinuierlich mit, bis der Rückstand leer ist.
       if (this.tickNo % 2 === 0) this.drainCorrections(12);
 
-      if (now() - this.lastTrainAt > 900) {
+      // Mehr echte Adam-Schritte pro Sekunde: das Netz lernt sichtbar schneller.
+      if (now() - this.lastTrainAt > 380) {
         this.trainStep();
         this.lastTrainAt = now();
       }
@@ -1161,7 +1317,28 @@ export class Trainer {
         batch: this.lastBatch,
         snapshotLeftSec,
         loss: this.loss.slice(-40),
-        benchmark: this.benchmarkCache || null,
+        netHealth: {
+          trainLoss: this.loss.at(-1)?.loss ?? null,
+          valLoss: this.valLoss,
+          delta: this.net.lastDelta ?? null,
+          paramNorm: this.paramNorm,
+          steps: this.stats.steps,
+          lr: this.net.lr,
+          checkpointAt: this.lastSavedParamsAt || null,
+          valSize: this.valSet.length,
+          top1: this.supervisedCache ? this.supervisedCache.top1 : null,
+          top1Count: this.supervisedCache ? this.supervisedCache.count : 0,
+          updatedAt: now(),
+        },
+        benchmark: this.benchmarkCache || this.readBenchmarkHistory().at(-1) || null,
+        benchmarkHistory: this.readBenchmarkHistory(),
+        supervisedHistory: (() => {
+          try {
+            return JSON.parse(getSetting('supervised_history') || '[]');
+          } catch {
+            return [];
+          }
+        })(),
         system: {
           ...this.systemStats(),
           tickAvgMs: this.tickCost.length

@@ -174,41 +174,44 @@ export class Net {
       const targetK = s.idxs.indexOf(s.target);
       if (targetK < 0) continue;
 
-      let max = -Infinity;
-      for (const l of logits) if (l > max) max = l;
-      let sum = 0;
-      for (let i = 0; i < logits.length; i++) sum += Math.exp(logits[i] - max);
-      const dLogit = new Float64Array(logits.length);
-      let pTarget = 0;
-      for (let i = 0; i < logits.length; i++) {
-        const pr = Math.exp(logits[i] - max) / sum;
-        if (i === targetK) pTarget = pr;
-        dLogit[i] = pr;
+      const dHidden = new Float64Array(HIDDEN);
+
+      // Policy nur aus echten Engine-Zielen lernen – nicht die eigenen Züge nachahmen.
+      if (s.policy !== false) {
+        let max = -Infinity;
+        for (const l of logits) if (l > max) max = l;
+        let sum = 0;
+        for (let i = 0; i < logits.length; i++) sum += Math.exp(logits[i] - max);
+        const dLogit = new Float64Array(logits.length);
+        let pTarget = 0;
+        for (let i = 0; i < logits.length; i++) {
+          const pr = Math.exp(logits[i] - max) / sum;
+          if (i === targetK) pTarget = pr;
+          dLogit[i] = pr;
+        }
+        dLogit[targetK] -= 1;
+        policyLoss += -Math.log(Math.max(pTarget, 1e-9));
+
+        for (let k = 0; k < s.idxs.length; k++) {
+          const row = s.idxs[k];
+          const d = dLogit[k];
+          if (d === 0) continue;
+          const base = OFF.Wp + row * HIDDEN;
+          for (let j = 0; j < HIDDEN; j++) {
+            g[base + j] += d * h[j];
+            dHidden[j] += d * p[base + j];
+          }
+          g[OFF.bp + row] += d;
+        }
       }
-      dLogit[targetK] -= 1;
-      policyLoss += -Math.log(Math.max(pTarget, 1e-9));
 
       const dv = 2 * (value - s.value) * (1 - value * value) * valueWeight;
       valueLoss += (value - s.value) ** 2 * valueWeight;
-
-      const dHidden = new Float64Array(HIDDEN);
       for (let j = 0; j < HIDDEN; j++) {
         g[OFF.Wv + j] += dv * h[j];
         dHidden[j] += dv * p[OFF.Wv + j];
       }
       g[OFF.bv] += dv;
-
-      for (let k = 0; k < s.idxs.length; k++) {
-        const row = s.idxs[k];
-        const d = dLogit[k];
-        if (d === 0) continue;
-        const base = OFF.Wp + row * HIDDEN;
-        for (let j = 0; j < HIDDEN; j++) {
-          g[base + j] += d * h[j];
-          dHidden[j] += d * p[base + j];
-        }
-        g[OFF.bp + row] += d;
-      }
 
       for (let j = 0; j < HIDDEN; j++) {
         if (z[j] <= 0) continue;
@@ -223,6 +226,7 @@ export class Net {
     const n = samples.length;
     const scale = 1 / n;
     this.steps++;
+    let delta = 0;
     const b1 = 0.9;
     const b2 = 0.999;
     const eps = 1e-8;
@@ -234,9 +238,40 @@ export class Net {
       if (gr === 0 && this.m[i] === 0) continue;
       this.m[i] = b1 * this.m[i] + (1 - b1) * gr;
       this.v[i] = b2 * this.v[i] + (1 - b2) * gr * gr;
-      p[i] -= (stepSize * this.m[i]) / (Math.sqrt(this.v[i]) + eps);
+      const upd = (stepSize * this.m[i]) / (Math.sqrt(this.v[i]) + eps);
+      p[i] -= upd;
+      delta += Math.abs(upd);
     }
-    return { loss: policyLoss / n + valueLoss / n, policyLoss: policyLoss / n, valueLoss: valueLoss / n };
+    this.lastDelta = delta / PARAM_COUNT;
+    return { loss: policyLoss / n + valueLoss / n, policyLoss: policyLoss / n, valueLoss: valueLoss / n, delta: this.lastDelta };
+  }
+
+  /** Verlust ohne Gewichtsänderung – für Validierung. */
+  lossFor(samples) {
+    if (!samples.length) return null;
+    let policyLoss = 0;
+    let valueLoss = 0;
+    let count = 0;
+    for (const s of samples) {
+      const { value, logits } = this.forward(s.x, s.idxs);
+      const targetK = s.idxs.indexOf(s.target);
+      if (targetK < 0) continue;
+      let max = -Infinity;
+      for (const l of logits) if (l > max) max = l;
+      let sum = 0;
+      for (let i = 0; i < logits.length; i++) sum += Math.exp(logits[i] - max);
+      policyLoss += -Math.log(Math.max(Math.exp(logits[targetK] - max) / sum, 1e-9));
+      valueLoss += (value - s.value) ** 2 * 0.5;
+      count++;
+    }
+    if (!count) return null;
+    return { loss: policyLoss / count + valueLoss / count, policyLoss: policyLoss / count, valueLoss: valueLoss / count };
+  }
+
+  paramNorm() {
+    let sum = 0;
+    for (let i = 0; i < PARAM_COUNT; i++) sum += this.params[i] * this.params[i];
+    return Math.sqrt(sum);
   }
 
   /** Nur Statistiken – keine Zufallszahlen, keine erfundenen Werte. */

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#0a0d0d">
 <title>Chess Arena</title>
-<link rel="stylesheet" href="/styles.css?v=5">
+<link rel="stylesheet" href="/styles.css?v=8">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90' fill='%232ee6a8'>♞</text></svg>">
 </head>
 <body>
@@ -234,11 +234,21 @@
         <div class="kv"><span>Parameter</span><strong id="netParams">–</strong></div>
         <div class="kv"><span>Value-Ausgabe</span><strong id="netValue">–</strong></div>
         <div class="kv"><span>Aktive Eingaben</span><strong id="netInputs">–</strong></div>
+        <div class="kv"><span>Trainingsverlust</span><strong id="netTrainLoss">–</strong></div>
+        <div class="kv"><span>Validierungsverlust (fixe Menge)</span><strong id="netValLoss">–</strong></div>
+        <div class="kv"><span>Trefferquote Engine-Bestzüge</span><strong id="netTop1">–</strong></div>
+        <div class="kv"><span>Gewichtsänderung / Schritt</span><strong id="netDelta">–</strong></div>
+        <div class="kv"><span>Gewichtsnorm</span><strong id="netNorm">–</strong></div>
+        <div class="kv"><span>Letzter Checkpoint</span><strong id="netCheckpoint">–</strong></div>
         <div class="kv"><span>Vorschau-Stellung</span><strong id="netFen">–</strong></div>
         <div class="mini-title">Top-Züge (Policy-Logits)</div>
         <ol class="policy-list" id="policyList"></ol>
         <div class="mini-title">Schichten</div>
         <div class="layerstats" id="layerStats"></div>
+        <div class="mini-title">Verlustverlauf</div>
+        <canvas id="netLossCanvas" height="90"></canvas>
+        <div class="kv"><span>Stärke-Test (Ø cp zu tiefer Suche)</span><strong id="netBench">–</strong></div>
+        <button class="btn ghost small wide" id="benchBtn" type="button">Stärke messen</button>
       </div>
     </div>
   </article>
@@ -270,6 +280,6 @@
 
 <div class="toast" id="toast" hidden></div>
 
-<script src="/app.js?v=5"></script>
+<script src="/app.js?v=8"></script>
 </body>
 </html>

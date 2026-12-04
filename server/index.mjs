@@ -364,7 +364,7 @@ setInterval(() => {
       sseClients.delete(client);
     }
   }
-}, 1500);
+}, 700);
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Chess Arena läuft auf http://0.0.0.0:${PORT}`);

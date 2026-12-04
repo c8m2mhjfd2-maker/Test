@@ -54,8 +54,26 @@
     return out;
   }
 
+  /** Figur vom Ursprungsfeld zum Zielfeld gleiten lassen statt springen. */
+  function animateLastMove(boardEl, from, to) {
+    const target = boardEl.querySelector(`.sq[data-sq="${to}"] .piece`);
+    const origin = boardEl.querySelector(`.sq[data-sq="${from}"]`);
+    if (!target || !origin) return;
+    const t = target.getBoundingClientRect();
+    const o = origin.getBoundingClientRect();
+    const dx = o.left - t.left;
+    const dy = o.top - t.top;
+    if (!dx && !dy) return;
+    target.style.transition = 'none';
+    target.style.transform = `translate(${dx}px, ${dy}px)`;
+    requestAnimationFrame(() => {
+      target.style.transition = 'transform 190ms cubic-bezier(.2,.7,.3,1)';
+      target.style.transform = 'translate(0, 0)';
+    });
+  }
+
   function renderBoard(el, opts) {
-    const { fen, flip = false, lastMove = null, legal = [], selected = null, turn = 'w', inCheck = false, onSquare = null } = opts;
+    const { fen, flip = false, lastMove = null, legal = [], selected = null, turn = 'w', inCheck = false, onSquare = null, animate = false } = opts;
     const map = fenToMap(fen);
     const last = lastMove ? [lastMove.slice(0, 2), lastMove.slice(2, 4)] : [];
     const targets = new Set();
@@ -95,13 +113,17 @@
       }
       el.appendChild(d);
     }
+    if (animate && last.length === 2) animateLastMove(el, last[0], last[1]);
   }
 
   function renderShell(shell, opts) {
     shell.classList.toggle('no-coords', Boolean(opts.hideCoords));
+    // Nur animieren, wenn sich der letzte Zug seit dem letzten Rendern geändert hat.
+    const animate = opts.animate !== false && Boolean(opts.lastMove) && opts.lastMove !== shell._lastMove;
+    shell._lastMove = opts.lastMove || null;
     const board = document.createElement('div');
     board.className = 'board';
-    renderBoard(board, opts);
+    renderBoard(board, { ...opts, animate });
     shell.innerHTML = '';
     const ranks = document.createElement('div');
     ranks.className = 'ranks';
@@ -774,9 +796,11 @@
     const { ctx, w, h } = setupCanvas(canvas);
     ctx.clearRect(0, 0, w, h);
     const hidden = S.net && S.net.activation ? S.net.activation.hidden : [];
+    const activeHidden = hidden.filter((v) => Math.abs(v) > 0.01).length;
+    const activeInputs = S.net && S.net.activation ? S.net.activation.inputActive : 0;
     const cols = [
-      { x: w * 0.14, n: 32, label: 'Eingabe 773' },
-      { x: w * 0.52, n: 64, label: 'Versteckt 64' },
+      { x: w * 0.14, n: 32, label: `Eingabe 773 · ${activeInputs} aktiv` },
+      { x: w * 0.52, n: 64, label: `Versteckt 64 · ${activeHidden} aktiv` },
       { x: w * 0.86, n: 2, label: 'Value · Policy' },
     ];
     ctx.lineWidth = 0.5;
@@ -803,7 +827,7 @@
     for (let j = 0; j < 64; j++) {
       const act = hidden.length ? Math.min(1, Math.abs(hidden[j])) : 0;
       ctx.beginPath();
-      ctx.arc(cols[1].x, 26 + (j / 63) * (h - 50), 2 + act * 2.4, 0, Math.PI * 2);
+      ctx.arc(cols[1].x, 26 + (j / 63) * (h - 50), 2.4 + act * 3.2, 0, Math.PI * 2);
       ctx.fillStyle = act > 0 ? `rgba(46,230,168,${0.3 + act * 0.7})` : 'rgba(139,163,157,.22)';
       ctx.fill();
     }
@@ -819,7 +843,7 @@
     }
     ctx.fillStyle = 'rgba(139,163,157,.85)';
     ctx.font = '10px system-ui';
-    for (const c of cols) ctx.fillText(c.label, c.x - 26, 13);
+    for (const c of cols) ctx.fillText(c.label, Math.max(2, c.x - 34), 13);
   }
 
   function renderNetPanel() {
@@ -847,6 +871,67 @@
       ls.appendChild(d);
     }
     drawNet();
+    renderNetHealth();
+  }
+
+  /** Echte Trainingskennzahlen: Verlust, Validierung, Gewichtsänderung. */
+  function renderNetHealth() {
+    const h = S.state && S.state.training.netHealth;
+    if (!h) return;
+    $('#netTrainLoss').textContent = h.trainLoss == null ? '–' : h.trainLoss.toFixed(4);
+    $('#netValLoss').textContent = h.valLoss == null ? '–' : h.valLoss.toFixed(4);
+    $('#netTop1').textContent =
+      h.top1 == null ? '–' : `${(h.top1 * 100).toFixed(0)} % · ${fmt(h.top1Count)} Stellungen`;
+    $('#netDelta').textContent = h.delta == null ? '–' : h.delta.toExponential(2);
+    $('#netNorm').textContent = h.paramNorm == null ? '–' : h.paramNorm.toFixed(2);
+    $('#netCheckpoint').textContent = h.checkpointAt ? `vor ${Math.round((Date.now() - h.checkpointAt) / 1000)} s` : '–';
+    const bench = S.state.training.benchmark;
+    $('#netBench').textContent = bench ? `${fmt(bench.avgLoss)} cp · ${bench.positions} Stellungen` : 'noch nicht gemessen';
+    drawLossChart();
+  }
+
+  function drawLossChart() {
+    const canvas = $('#netLossCanvas');
+    if (!canvas) return;
+    const { ctx, w, h } = setupCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+    const series = (((S.state && S.state.training.loss) || []).map((l) => l.loss)).filter((v) => Number.isFinite(v));
+    if (series.length < 2) {
+      ctx.fillStyle = 'rgba(139,163,157,.7)';
+      ctx.font = '11px system-ui';
+      ctx.fillText('Noch kein Verlauf', 8, h / 2);
+      return;
+    }
+    const min = Math.min(...series);
+    const max = Math.max(...series);
+    const lo = min - (max - min) * 0.2 - 0.01;
+    const hi = max + (max - min) * 0.2 + 0.01;
+    ctx.strokeStyle = 'rgba(46,230,168,.85)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    series.forEach((v, i) => {
+      const x = 4 + (i / (series.length - 1)) * (w - 8);
+      const y = h - 6 - ((v - lo) / (hi - lo || 1)) * (h - 12);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    const val = S.state.training.netHealth && S.state.training.netHealth.valLoss;
+    if (Number.isFinite(val)) {
+      const y = h - 6 - ((val - lo) / (hi - lo || 1)) * (h - 12);
+      ctx.strokeStyle = 'rgba(242,178,62,.8)';
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(4, y);
+      ctx.lineTo(w - 4, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(242,178,62,.9)';
+      ctx.font = '10px system-ui';
+      ctx.fillText(`Validierung ${val.toFixed(3)}`, w - 108, Math.max(10, y - 4));
+    }
+    ctx.fillStyle = 'rgba(139,163,157,.85)';
+    ctx.font = '10px system-ui';
+    ctx.fillText(`Trainingsverlust ${series[series.length - 1].toFixed(3)}`, 6, 12);
   }
 
   async function fetchNet(fen) {
@@ -918,6 +1003,7 @@
     const fen = t.tournament ? t.tournament.fen : t.boards[0] ? t.boards[0].fen : null;
     if (fen) fetchNet(fen);
     else drawNet();
+    renderNetHealth();
   }
 
   // ---------------- Modal ----------------
@@ -992,6 +1078,23 @@
     }
   });
 
+  $('#benchBtn').addEventListener('click', async () => {
+    const btn = $('#benchBtn');
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = 'Misst …';
+    try {
+      const res = await api('/api/training/benchmark', { method: 'POST' });
+      toast(res.benchmark ? `Ø Verlust ${fmt(res.benchmark.avgLoss)} cp gegen tiefe Suche` : 'Keine Messung möglich');
+      await refresh();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = old;
+    }
+  });
+
   // ---------------- Eigene Bretter ----------------
   const addBoardForm = $('#addBoardForm');
   let boardKind = 'practice';
@@ -1048,12 +1151,17 @@
 
   function connectStream() {
     const es = new EventSource('/api/stream');
+    let lastRender = 0;
     es.onmessage = (ev) => {
       try {
         const state = JSON.parse(ev.data);
         if (state.error) return;
         S.state = state;
-        if (S.tab === 'lab') renderLab(state);
+        // Nicht jedes Frame neu zeichnen: hält die Oberfläche ruhig und flüssig.
+        if (S.tab === 'lab' && Date.now() - lastRender > 750) {
+          lastRender = Date.now();
+          renderLab(state);
+        }
       } catch {
         /* ignore */
       }

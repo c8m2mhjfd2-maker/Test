@@ -155,7 +155,9 @@ export class Searcher {
 
   evalPosition(board, noise) {
     let cp = evaluateBoard(board);
-    if (this.activeNet) cp = Math.round(cp * 0.5 + this.nnValue(board) * 900);
+    // Das Netz ergänzt die klassische Bewertung, ersetzt sie aber nicht:
+    // ein untrainiertes Netz würde sonst gute Züge verwässern.
+    if (this.activeNet) cp = Math.round(cp * 0.75 + this.nnValue(board) * 450);
     if (noise) cp += Math.round((Math.random() * 2 - 1) * noise);
     return cp;
   }
