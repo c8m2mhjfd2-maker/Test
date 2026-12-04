@@ -1,90 +1,56 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="de" data-theme="dark">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Schach Arena</title>
-<meta name="description" content="Schach Arena – Partien, Rangliste und Analysen an einem Ort.">
-<link rel="stylesheet" href="styles.css">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Chess Arena</title>
+    <meta name="description" content="Chess Arena – gegen den Bot spielen und die Schach-KI beim Training beobachten.">
+    <meta name="color-scheme" content="dark light">
+    <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 
-<header class="site-header">
-    <a class="brand" href="#top">
-        <span class="brand-mark">♞</span>
-        <span>Schach&nbsp;Arena</span>
-    </a>
-    <nav>
-        <a href="#arena">Arena</a>
-        <a href="#technik">Technik</a>
-        <a href="#api">API</a>
+<header class="app-header">
+    <div class="app-header__brand">
+        <span class="brand-mark" aria-hidden="true">♞</span>
+        <div>
+            <h1 class="brand-name">Chess Arena</h1>
+            <p class="brand-sub">Spielen &nbsp;·&nbsp; Trainieren &nbsp;·&nbsp; Beobachten</p>
+        </div>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="Hauptbereiche">
+        <button class="tab tab--active" id="tab-button-play" type="button" role="tab"
+                aria-controls="view-play" aria-selected="true" data-tab="play">
+            Gegen Bot spielen
+        </button>
+        <button class="tab" id="tab-button-lab" type="button" role="tab"
+                aria-controls="view-lab" aria-selected="false" data-tab="lab">
+            KI-Trainingslabor
+        </button>
     </nav>
+
+    <button class="btn btn--ghost" id="theme-toggle" type="button" aria-pressed="false">
+        Heller Modus
+    </button>
 </header>
 
-<main id="top">
+<p class="global-status" id="global-status" role="status" hidden></p>
 
-    <section class="hero" id="arena">
-        <div class="hero-text">
-            <p class="eyebrow">Neu aufgebaut</p>
-            <h1>Schach Arena</h1>
-            <p class="lead">
-                Ein Ort für Partien, Ranglisten und Analysen. Die Seite läuft auf
-                Cloudflare Workers, die Daten liegen in D1, Dateien in R2.
-            </p>
-            <p class="hint">
-                Diese Startseite ist der Platzhalter für das neue Projekt – Inhalte
-                und Funktionen kommen als Nächstes dazu.
-            </p>
-        </div>
+<main class="app-main">
+    <section class="view view--active" id="view-play" role="tabpanel" aria-labelledby="tab-button-play"></section>
+    <section class="view" id="view-lab" role="tabpanel" aria-labelledby="tab-button-lab" hidden></section>
 
-        <div class="board-wrap" aria-hidden="true">
-            <div class="board">
-                <span class="piece black" style="--file: 0; --rank: 0">♜</span>
-                <span class="piece black" style="--file: 5; --rank: 0">♞</span>
-                <span class="piece black" style="--file: 3; --rank: 1">♟</span>
-                <span class="piece white" style="--file: 2; --rank: 3">♙</span>
-                <span class="piece white" style="--file: 6; --rank: 5">♘</span>
-                <span class="piece white" style="--file: 4; --rank: 7">♔</span>
-            </div>
-        </div>
-    </section>
-
-    <section class="cards">
-        <article>
-            <h2>Partien</h2>
-            <p>Platz für laufende und abgeschlossene Partien mit Datum und Ergebnis.</p>
-        </article>
-        <article>
-            <h2>Rangliste</h2>
-            <p>Punkte und Platzierungen der Spielerinnen und Spieler auf einen Blick.</p>
-        </article>
-        <article>
-            <h2>Analysen</h2>
-            <p>Stellungen kommentieren, Zugfolgen festhalten und später nachlesen.</p>
-        </article>
-    </section>
-
-    <section id="technik">
-        <h2>Technik</h2>
-        <ul class="stack">
-            <li><strong>Frontend:</strong> statische Seite in <code>public/</code> – läuft auf GitHub Pages und auf Cloudflare.</li>
-            <li><strong>Backend:</strong> Cloudflare Worker in <code>src/index.js</code>.</li>
-            <li><strong>Datenbank:</strong> D1 über das Binding <code>DB</code>.</li>
-            <li><strong>Dateien:</strong> R2 über das Binding <code>FILES</code>.</li>
-        </ul>
-    </section>
-
-    <section id="api">
-        <h2>API</h2>
-        <p>Der Worker beantwortet <code>GET /api</code> mit einer Übersicht und <code>/api/health</code> mit dem Status von Datenbank und Bucket.</p>
-        <p class="hint">Datenbank und Bucket legt Cloudflare beim ersten Deploy automatisch an.</p>
-    </section>
-
+    <footer class="app-footer">
+        <p>
+            Engine, Training und Turnier laufen lokal im Browser (Web Worker). Alle Daten
+            (Partien, Modellversionen, Replay-Buffer, ELO) liegen in IndexedDB auf diesem Gerät.
+            Ohne geöffnete Seite rechnet nichts weiter – es gibt keinen Server-Hintergrundprozess.
+        </p>
+    </footer>
 </main>
 
-<footer>
-    © 2026 Schach Arena
-</footer>
+<script type="module" src="app/main.js"></script>
 
 </body>
 </html>

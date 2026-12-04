@@ -6,9 +6,15 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "check": "wrangler deploy --dry-run --outdir=.wrangler/dry-run"
+    "check": "wrangler deploy --dry-run --outdir=.wrangler/dry-run",
+    "test": "node --test test/*.test.js",
+    "smoke": "SMOKE_MS=14000 node --test test/integration.test.js",
+    "serve": "python3 -m http.server 8080 --directory public"
   },
   "devDependencies": {
     "wrangler": "^4"
+  },
+  "dependencies": {
+    "chess.js": "^1.4.0"
   }
 }

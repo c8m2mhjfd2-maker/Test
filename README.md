@@ -1,111 +1,113 @@
-# Schach Arena
+# Chess Arena
 
-Statische Seite plus kleine API auf Cloudflare Workers.
-D1 (Binding `DB`) und R2 (Binding `FILES`) werden beim **ersten Deploy automatisch
-angelegt und verbunden** – keine Vorarbeit, keine Secrets.
+Schachplattform mit zwei Bereichen: **gegen den Bot spielen** und **KI-Trainingslabor**
+mit echtem Training eines neuronalen Netzes.
 
-## Auf Cloudflare hosten (ohne Vorarbeit)
+Alles läuft als statische Web-App (kein Build-Schritt, native ES-Module) im Browser.
+Engine, Training und Turnier laufen in echten Web Workern, alle Daten liegen in
+IndexedDB auf dem Gerät.
 
-1. Cloudflare Dashboard → **Workers & Pages** → **Create** → **Import a repository**
-   (bzw. **Connect to Git**)
-2. GitHub verbinden, Repository `Test` und Branch `main` auswählen
-3. **Build-Kommando leer lassen**, Deploy-Kommando `npx wrangler deploy` (Standard)
-4. **Deploy** klicken
+## Was hier wirklich passiert (und was nicht)
 
-Beim Deploy passiert automatisch:
+| Funktion | Status |
+| --- | --- |
+| Vollständige Schachregeln | echt, geprüft über `chess.js` (perft, Rochade, en passant, Umwandlung, Matt, Patt, Remis) |
+| Bot mit 20 Stufen | echte Suche: Negamax, Alpha-Beta, Iterative Deepening, Transposition Table, Move Ordering, Quiescence – höhere Stufe = tiefer, mehr Knoten, mehr Zeit |
+| Neuronales Netz | echtes MLP 768 → 128 → 64 → 1 mit trainierbaren Gewichten, Adam, Backprop; **Value-Kopf** (kein Policy-Kopf) |
+| Training | echte Selbstspiel-Partien, Blunder-Analyse mit höherer Suchtiefe, Replay-Buffer, echte Gradientenschritte, Validierungsverlust |
+| Modellversionen | V0 (eingefroren, klassische Engine), current, champion, clone – unveränderliche Snapshots |
+| Turnier V0 gegen Klon | echte Partien mit eingefrorenem Klon-Snapshot, 5-Minuten-Regel, Training läuft weiter |
+| ELO | ausschließlich aus echten Partieergebnissen mit Rating-Deviation, „vorläufig“ bei wenigen Partien |
+| Persistenz | IndexedDB (Modelle, Versionen, Positionen, Partien, Turnier, ELO, Plan, Checkpoints) |
+| Server-Hintergrundprozess | **nicht vorhanden** – es gibt kein Backend, das ohne geöffnete Seite weiterrechnet |
+| Stockfish | **nicht integriert** – eigene JS-Engine, Tiefe ca. 3–5. Eine Elo-Zahl dafür wäre geraten und wird deshalb nirgends behauptet |
 
-- `src/index.js` wird als Worker `schach-arena` veröffentlicht
-- `public/` wird als statische Assets derselben Domain ausgeliefert
-- D1-Datenbank und R2-Bucket werden aus `wrangler.jsonc` erzeugt (die IDs schreibt
-  Cloudflare ins Dashboard, nicht ins Repo – die Verbindung bleibt trotzdem bestehen)
-- die Tabelle `messages` legt der Worker beim ersten Datenbank-Zugriff selbst an
-  (`CREATE TABLE IF NOT EXISTS`), es ist kein Migrationsschritt nötig
+Das Training läuft, solange der Tab offen ist. Wird die Seite geschlossen, pausiert es;
+beim nächsten Öffnen wird am letzten Checkpoint weitergemacht (Versionen, Buffer,
+Zähler und Modellgewichte sind persistent, eine laufende Partie nicht).
 
-Ergebnis: `https://schach-arena.<deine-subdomain>.workers.dev`
+## Aufbau
 
-Jeder weitere Push auf `main` deployt automatisch neu.
+```
+public/
+  index.html            App-Shell, zwei Tabs
+  styles.css            Design (dunkel/hell, responsiv)
+  app/                  UI: board.js, play.js, lab.js, netviz.js, main.js, format.js
+  lib/engine/           eval.js (Bewertung), search.js (Suche), openings.js, index.js
+  lib/nn/net.js         Encoder, MLP, Adam, Serialisierung, Aktivierungs-Snapshot
+  lib/training/         selfplay.js, trainer.js, plan.js, elo.js
+  lib/storage.js        IndexedDB + In-Memory-Adapter
+  workers/              engine-worker.js, trainer-worker.js
+  vendor/chess.js       chess.js 1.4.0 (ESM, vendored)
+src/index.js            Cloudflare-Worker-API (/api/health, /api/messages, /api/files)
+test/                   engine, nn, training, integration, worker
+```
 
-> Falls **Preview-Deployments** aktiv sind: deren Preview-Kommando auf
-> `npx wrangler versions upload` setzen oder Previews abschalten. Der
-> Produktions-Deploy funktioniert unabhängig davon.
+## Datenfluss im Labor
 
-## Brauche ich Secrets?
+1. Trainingssteuerung verteilt Bretter dynamisch auf Übung / Korrektur / Analyse
+   (ableitbar aus echten Fehlerstatistiken, siehe `plan.js`).
+2. Bretter spielen echte Partien: Engine (Stufe 3–8) gegen sich selbst, teils aus
+   zufälligen **legalen** Stellungen, mit Netz als zusätzlichem Bewertungsterm.
+3. Beendete Partien werden nachanalysiert; Züge mit messbarem Bewertungsverlust
+   (≥ 150 cp gegenüber der besten Alternative) landen als Korrekturbeispiele im Buffer.
+4. Der Buffer (Ziel 50.000) wird gemischt gesampelt; jede Batch erzeugt echte
+   Gradientenschritte und einen Validierungsverlust auf getrenntem Split.
+5. Alle N Batches entsteht eine neue Version; Kandidaten werden gegen den Champion
+   getestet und nur bei ausreichendem Vorsprung übernommen.
+6. Parallel spielt der eingefrorene Klon gegen V0. Nach Partieende gibt es einen neuen
+   Snapshot, wenn seit dem letzten mindestens 5 Minuten Training lief.
+7. ELO wird nur aus diesen echten Ergebnissen aktualisiert.
 
-**Nein – weder für D1 noch für R2.** Beides sind Bindings, keine Zugangsdaten:
-Cloudflare übergibt sie dem Worker als `env.DB` und `env.FILES`. Im Repo stehen
-keine Tokens, Passwörter oder Account-IDs.
+## Hosting (kostenlos, ohne Domainkauf)
 
-Ein `CLOUDFLARE_API_TOKEN` wäre nur nötig, wenn du Datenbankbefehle von deinem
-Rechner oder aus einer eigenen CI ausführen willst.
+**Cloudflare Workers** – beim ersten Deploy wird `public/` als Assets ausgeliefert und
+D1/R2 automatisch angelegt. Der Worker heißt `schach-arena`, die Adresse ist damit
+automatisch eine kostenlose Subdomain:
 
-## Neue Domain
+```
+https://schach-arena.<deine-subdomain>.workers.dev
+```
 
-1. Domain registrieren (z. B. bei Cloudflare Registrar, falls die Endung dort
-   verfügbar ist – dort zum Einkaufspreis – oder bei einem Registrar wie EuroDNS).
-2. Domain als **Zone in Cloudflare** hinzufügen und die Nameserver beim Registrar
-   eintragen.
-3. Nach dem ersten Deploy: **Workers & Pages → schach-arena → Settings →
-   Domains & Routes → Add custom domain**.
-4. Für GitHub Pages zusätzlich eine Datei `public/CNAME` mit der Domain anlegen
-   und die Domain in den Pages-Einstellungen eintragen.
+Vorgehen: Dashboard → Workers & Pages → Create → Import a repository → Repo `Test`,
+Branch `main`, Build-Kommando leer, Deploy-Kommando `npx wrangler deploy` → Deploy.
 
-## Lokal entwickeln
+**GitHub Pages** – der Workflow `.github/workflows/pages.yml` veröffentlicht `public/`
+bei jedem Push auf `main`: `https://<dein-name>.github.io/Test/`.
+Einmalig: Settings → Pages → Source: GitHub Actions.
+
+Beide Wege sind gratis. Für eine Wunschadresse wie `schach-arena.de` wäre ein
+Domainkauf nötig – das ist der einzige Teil, der Geld kostet und deshalb hier nicht
+enthalten ist. Kostenlose Subdomains mit frei wählbarem Namen gibt es nur innerhalb
+eines Anbieters (z. B. `*.workers.dev`, `*.github.io`, `*.duckdns.org`).
+
+## Lokal starten
 
 ```bash
 npm install
-npm run dev     # http://localhost:8787
+npm run serve      # http://localhost:8080 → public/
 ```
 
-`wrangler dev` legt D1 und R2 automatisch lokal an (`.wrangler/state`, per
-`.gitignore` ausgeschlossen). Das Schema entsteht beim ersten Aufruf.
-
-Weitere Skripte: `npm run check` (Bundling prüfen), `npm run deploy` (manuell,
-nach `npx wrangler login`).
-
-## Struktur
-
-| Pfad | Inhalt |
-| --- | --- |
-| `public/index.html` | Startseite „Schach Arena" |
-| `public/styles.css` | Stylesheet |
-| `src/index.js` | Worker: Healthcheck, Nachrichten (D1), Dateien (R2) |
-| `src/schema.js` | idempotentes D1-Schema, wird beim ersten Zugriff angewendet |
-| `wrangler.jsonc` | Worker-Konfiguration: Assets, Bindings `DB` und `FILES` ohne IDs |
-| `.github/workflows/pages.yml` | Workflow, der `public/` auf GitHub Pages veröffentlicht |
-
-## Endpunkte
-
-| Methode & Pfad | Zweck |
-| --- | --- |
-| `GET /` | Statische Startseite aus `public/` |
-| `GET /api` | Übersicht aller Routen |
-| `GET /api/health` | Prüft D1- und R2-Binding |
-| `GET /api/messages?limit=50` | Nachrichten aus D1 |
-| `POST /api/messages` | Nachricht anlegen, `{"name":"…","text":"…"}` |
-| `GET /api/files?prefix=&limit=` | Objekte in R2 auflisten |
-| `PUT /api/files/<key>` | Objekt in R2 speichern |
-| `GET /api/files/<key>` | Objekt aus R2 laden |
-| `DELETE /api/files/<key>` | Objekt aus R2 löschen |
-
-## Beispiel
+## Tests
 
 ```bash
-curl https://schach-arena.<subdomain>.workers.dev/api/health
-curl -X POST https://schach-arena.<subdomain>.workers.dev/api/messages \
-  -H "content-type: application/json" \
-  -d '{"name":"Test","text":"Hallo"}'
-curl -X PUT https://schach-arena.<subdomain>.workers.dev/api/files/hallo.txt \
-  -H "content-type: text/plain" \
-  --data "Hallo Welt"
+npm test           # Engine, Netz, Training, Integration, Worker
+npm run smoke      # kurze echte Trainingssitzung mit Messwerten
 ```
 
-## GitHub Pages
+Gemessene Werte dieser Umgebung (Node 24, 2 Kerne): Engine ca. 17.800 Knoten/s,
+Netz 7.400 Stellungen/s forward und 2.700/s im Training (Batch 16),
+Integrationstest: 62 Schritte, 1.984 Stellungen, Loss 0,021, 9.574 geänderte Gewichte.
 
-`public/` ist gleichzeitig die statische Seite für GitHub Pages. Der Workflow
-`.github/workflows/pages.yml` veröffentlicht sie bei jedem Push auf `main` (oder
-manuell über *Actions → Deploy to GitHub Pages → Run workflow*).
+## Grenzen
 
-Einmalig: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-
-GitHub Pages liefert nur statische Dateien aus – D1 und R2 stehen dort nicht zur
-Verfügung.
+- Kein Server-Backend: Rechenzeit kommt vom Gerät des Nutzers, das Training endet mit
+  dem Schließen des Tabs. Für 24/7-Training wäre ein eigener Server oder eine
+  GPU-Instanz nötig; Cloudflare Workers eignen sich dafür nicht (CPU-Limits,
+  keine langlaufenden Hintergrundprozesse ohne Durable Objects).
+- CPU-Auslastung wird im Labor nicht direkt gemessen; die Karte zeigt die aus der
+  Schrittrate abgeleitete Rechenlast und ist so beschriftet.
+- Die Engine-Suche nutzt interne chess.js-Zugfunktionen (schneller, aber an die
+  vendored Version 1.4.0 gebunden).
+- Die UI ist statisch geprüft (`node --check`, HTTP-Auslieferung), nicht in einem
+  echten Browser durchgeklickt.
