@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="de" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Chess Arena</title>
+    <meta name="description" content="Chess Arena – gegen den Bot spielen und die Schach-KI beim Training beobachten.">
+    <meta name="color-scheme" content="dark light">
+    <link rel="stylesheet" href="styles.css">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>">
+</head>
+<body>
+
+<header class="app-header">
+    <div class="app-header__brand">
+        <span class="brand-mark" aria-hidden="true">♞</span>
+        <div>
+            <h1 class="brand-name">Chess Arena</h1>
+            <p class="brand-sub">Spielen &nbsp;·&nbsp; Trainieren &nbsp;·&nbsp; Beobachten</p>
+        </div>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="Hauptbereiche">
+        <button class="tab tab--active" id="tab-button-play" type="button" role="tab"
+                aria-controls="view-play" aria-selected="true" data-tab="play">
+            Gegen Bot spielen
+        </button>
+        <button class="tab" id="tab-button-lab" type="button" role="tab"
+                aria-controls="view-lab" aria-selected="false" data-tab="lab">
+            KI-Trainingslabor
+        </button>
+    </nav>
+
+    <button class="btn btn--ghost" id="theme-toggle" type="button" aria-pressed="false">
+        Heller Modus
+    </button>
+</header>
+
+<p class="global-status" id="global-status" role="status" hidden></p>
+
+<main class="app-main">
+    <section class="view view--active" id="view-play" role="tabpanel" aria-labelledby="tab-button-play"></section>
+    <section class="view" id="view-lab" role="tabpanel" aria-labelledby="tab-button-lab" hidden></section>
+
+    <footer class="app-footer">
+        <p>
+            Engine, Training und Turnier laufen lokal im Browser (Web Worker). Alle Daten
+            (Partien, Modellversionen, Replay-Buffer, ELO) liegen in IndexedDB auf diesem Gerät.
+            Ohne geöffnete Seite rechnet nichts weiter – es gibt keinen Server-Hintergrundprozess.
+        </p>
+    </footer>
+</main>
+
+<script type="module" src="../app/main.js"></script>
+
+</body>
+</html>

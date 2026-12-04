@@ -110,6 +110,18 @@ function drawChart(canvas, series, options = {}) {
 
 export class Lab {
     constructor(root) {
+        this.autoPaused = false;
+        // Nur rechnen, solange die Seite sichtbar ist.
+        document.addEventListener('visibilitychange', () => {
+            if (!this.worker) return;
+            if (document.hidden && this.state && this.state.running) {
+                this.autoPaused = true;
+                this.send({ type: 'stop' });
+            } else if (!document.hidden && this.autoPaused) {
+                this.autoPaused = false;
+                this.send({ type: 'start', config: {} });
+            }
+        });
         this.root = root;
         this.state = null;
         this.worker = null;
