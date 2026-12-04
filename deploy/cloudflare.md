@@ -1,50 +1,66 @@
-# Cloudflare Pages – kostenlos, Training auf dem Gerät
+# Cloudflare, kostenlos: alle Geräte trainieren dieselbe KI
 
-Die Arena läuft als reine statische Seite. Es gibt keinen Server, keine D1, kein R2.
-Training, Turnier und Bot laufen im Web Worker des Besuchers. Daten liegen in IndexedDB
-auf seinem Gerät. Ist die Seite zu, rechnet nichts.
+Die Seite ist statisch, das Training läuft auf den Geräten der Besucher. Jedes Gerät lädt
+das gemeinsame Modell, trainiert weiter und lädt alle 5 Minuten seinen Stand hoch. Der
+Server mischt 50/50 und vergibt eine neue Version. Mehr Geräte = mehr Bretter und schnellerer
+Fortschritt. Ist die Seite zu, rechnet das Gerät nicht mehr.
 
-## Deploy in 5 Schritten
+## Was auf Cloudflare liegt
 
-1. Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**.
-2. Repository `c8m2mhjfd2-maker/Test`, Branch `main`.
-3. Framework: **None**. Build command: **leer**. Output directory: **`public`**.
-4. **Save and Deploy**. Die Seite liegt danach unter `https://<projekt>.pages.dev`.
-5. `/` leitet per `_redirects` auf `/cloud/` um – dort ist die App.
+| Teil | Dienst | Inhalt |
+|---|---|---|
+| Oberfläche + API | Worker (`src/index.js`) | `/cloud/`, `/api/shared*` |
+| Modell | R2 (`FILES`) | `model.bin` (427 KB) + letzte Versionen |
+| Zähler | D1 (`DB`) | Version, Schritte, Geräte-Heartbeats |
+| Training | Browser der Besucher | Engine, Netz, Turnier, IndexedDB |
 
-Kein Konto-Upgrade, keine Karte. Das Free-Kontingent (unbegrenzte Requests, 500 Builds
-im Monat) reicht dafür dauerhaft.
+Ohne Besucher passiert nichts – es gibt keinen Dauerprozess und keine Trainingskosten.
 
-Alternativ per CLI: `npx wrangler pages deploy public`.
+## Deploy
 
-## Was wo liegt
+```bash
+npx wrangler login
 
-| Datei | Zweck |
-|---|---|
-| `public/cloud/index.html`, `styles.css` | Einstieg und Design der Browser-App |
-| `public/app/*.js` | Oberfläche (Spiel, Labor, Netz-Visualisierung) |
-| `public/workers/trainer-worker.js` | Training im Hintergrund-Thread des Browsers |
-| `public/lib/**` | Engine, Netz, Trainer, ELO, Speicher (IndexedDB) |
-| `public/_redirects` | `/` → `/cloud/` |
+# Einmalig anlegen, falls die Bindings noch nicht existieren:
+npx wrangler d1 create schach-arena
+npx wrangler r2 bucket create schach-arena-models
+```
 
-`public/index.html` und `public/app.js` sind weiterhin das Node-Labor für lokal
-(`npm start`); auf Cloudflare werden sie nicht benutzt.
+Die ausgegebenen IDs in `wrangler.jsonc` eintragen (`database_id`, `bucket_name`), dann:
 
-## Grenzen
+```bash
+npx wrangler deploy
+```
 
-- Jedes Gerät trainiert sein eigenes Modell. Es gibt kein gemeinsames Modell und keine
-  Rangliste über Geräte hinweg.
-- Browser-Daten löschen = Fortschritt weg. Backups gibt es nur lokal im Browser.
-- Rechenleistung hängt vom Gerät ab; auf schwachen Handys entsprechend langsamer.
-- Training pausiert automatisch, wenn der Tab in den Hintergrund geht.
-- Das Netz hat hier 106.753 Parameter (Browser-Variante), das Node-Labor 315.841.
+`/` leitet auf `/cloud/` um. Das Schema legt sich beim ersten API-Aufruf selbst an.
+
+Lokal testen (D1/R2 simuliert, ohne Konto):
+
+```bash
+npx wrangler dev --config wrangler.test.jsonc --port 8788
+```
+
+## Grenzen des Free-Plans
+
+- **Worker:** 100.000 Requests/Tag. Ein Heartbeat pro Gerät und Minute ⇒ grob 50–60
+  gleichzeitig geöffnete Geräte.
+- **D1:** 500 MB, 100.000 Schreibvorgänge/Tag – Heartbeats sind Schreibvorgänge.
+- **R2:** 10 GB, 1 Mio. Schreibvorgänge/Monat. Bei 5-Minuten-Uploads ist das reichlich.
+- Ein Modell kostet 427 KB Traffic pro Gerät und Seitenaufruf, R2-Egress ist frei.
+- Kein Login: Jeder könnte ein Modell hochladen. Für ein offenes Experiment okay, für
+  eine Rangliste bräuchte es Auth.
 
 ## Geprüft
 
-- Lokal mit `npx wrangler pages dev public`: `/` → 302 `/cloud/`, App und Worker 200.
-- Im Browser: Training startet (2 Bretter, 5,8 Schritte/s), Züge/Turnier laufen,
-  IndexedDB speichert, Neuladen stoppt das Training und behält den Puffer.
-- Bot-Partie lokal: 1. e4 Nc6 ohne einen einzigen `/api`-Aufruf.
-- Heller Modus und 390-px-Layout ohne Überlauf.
-- **Nicht geprüft:** ein echter Deploy auf dein Cloudflare-Konto (hier ist keins
-  verbunden) und echte Handy-Hardware.
+- Worker lokal mit D1/R2: `/api/health`, `/api/shared`, Upload (v0 → v1), Download mit
+  Headern, Heartbeat, Konflikt (409), falsche Modellgröße (413), `/cloud/` 200, `/` 302.
+- Browser gegen den Node-Nachbau: Gerät lädt v2, lädt v3 hoch, zweites Gerät (eigener
+  Browser-Kontext) sieht v2 und erzeugt v3; IndexedDB, Pause bei verstecktem Tab.
+- **Nicht geprüft:** echter Deploy auf ein Cloudflare-Konto (hier ist keins verbunden).
+
+## Dateien
+
+- `src/index.js`, `src/schema.js` – Worker und Schema
+- `public/workers/trainer-worker.js` – lokales Training + Sync
+- `public/lib/training/trainer.js` – Export/Import der Gewichte
+- `public/cloud/` – Oberfläche, `public/_redirects` – Root-Umleitung

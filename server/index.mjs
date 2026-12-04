@@ -11,6 +11,7 @@ import { Searcher, levelConfig, evaluateFen, MATE } from './engine.mjs';
 import { Board, uci as toUci, WHITE } from './fastchess.mjs';
 import { db, getGame, getModel, listGames, listModels, modelByRole, addEvent } from './db.mjs';
 import { Net } from './net.mjs';
+import { sharedStats, readSharedModel, writeSharedModel, heartbeat } from './shared.mjs';
 
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(process.cwd(), 'public');
@@ -54,6 +55,24 @@ function readBody(req) {
         reject(new Error('Ungültiges JSON'));
       }
     });
+    req.on('error', reject);
+  });
+}
+
+function readRaw(req, limit = 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        req.destroy();
+        reject(new Error('Datei zu groß'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
@@ -141,6 +160,43 @@ function botMove(s) {
 
 async function handleApi(req, res, url) {
   const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
+
+  // ---- Gemeinsames Modell (alle Geräte trainieren dieselbe KI) ----
+  if (req.method === 'GET' && url.pathname === '/api/shared') {
+    return json(res, 200, sharedStats());
+  }
+  if (req.method === 'GET' && url.pathname === '/api/shared/model') {
+    const buffer = readSharedModel();
+    if (!buffer) return json(res, 404, { error: 'Noch kein gemeinsames Modell' });
+    const stats = sharedStats();
+    res.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'cache-control': 'no-store',
+      'content-length': buffer.length,
+      'x-model-version': String(stats.version),
+      'x-model-steps': String(stats.steps),
+      'x-model-samples': String(stats.samples),
+    });
+    return res.end(buffer);
+  }
+  if (req.method === 'POST' && url.pathname === '/api/shared/model') {
+    const buffer = await readRaw(req);
+    const result = writeSharedModel(buffer, {
+      parent: Number(req.headers['x-parent-version']),
+      steps: Number(req.headers['x-model-steps']),
+      samples: Number(req.headers['x-model-samples']),
+      deviceId: String(req.headers['x-device-id'] || ''),
+    });
+    if (result.error) return json(res, result.status || 400, { error: result.error });
+    if (result.conflict) return json(res, 409, result);
+    return json(res, 200, result);
+  }
+  if (req.method === 'POST' && url.pathname === '/api/shared/heartbeat') {
+    const body = await readBody(req);
+    const result = heartbeat(body.deviceId, body.boards, body.steps);
+    if (result.error) return json(res, result.status || 400, { error: result.error });
+    return json(res, 200, result);
+  }
 
   if (req.method === 'GET' && url.pathname === '/api/state') {
     const state = trainer.getState();

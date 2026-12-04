@@ -10,7 +10,10 @@
   // Statische Dateien aus public/ werden direkt ausgeliefert;
   // alles andere (z. B. /api/*) geht an den Worker.
   "assets": {
-    "directory": "./public"
+    "directory": "./public",
+    "binding": "ASSETS",
+    // Der Worker entscheidet über / und /api, alles andere kommt aus public/.
+    "run_worker_first": true
   },
 
   // Bewusst ohne database_id / database_name: Cloudflare legt die Datenbank

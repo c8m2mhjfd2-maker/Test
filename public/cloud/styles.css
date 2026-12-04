@@ -1245,3 +1245,42 @@ p {
         transition: none !important;
     }
 }
+
+/* Mint-Design des Labors */
+:root {
+    --bg: #08120f;
+    --bg-elev: #0c1915;
+    --surface: #101e19;
+    --surface-2: #16261f;
+    --border: #22352e;
+    --text: #e7f3ef;
+    --muted: #93a8a0;
+    --accent: #5eead4;
+    --accent-strong: #2dd4bf;
+    --accent-ink: #04211b;
+    --good: #34d399;
+    --warn: #fbbf24;
+    --bad: #f87171;
+    --board-light: #ebecd0;
+    --board-dark: #779556;
+    --shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+}
+
+:root[data-theme='light'] {
+    --bg: #f2f7f4;
+    --bg-elev: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #eaf2ee;
+    --border: #d6e3dc;
+    --text: #0d1a15;
+    --muted: #5c7168;
+    --accent: #0f766e;
+    --accent-strong: #0d9488;
+    --accent-ink: #ffffff;
+    --good: #0f766e;
+    --warn: #b45309;
+    --bad: #b91c1c;
+    --board-light: #ebecd0;
+    --board-dark: #779556;
+    --shadow: 0 12px 28px rgba(15, 23, 42, 0.1);
+}

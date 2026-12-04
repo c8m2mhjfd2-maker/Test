@@ -221,9 +221,65 @@ export class Trainer {
     this.lastCheckpointAt = this.now();
   }
 
-  captureWeights() {
-    this.lastWeights = this.current?.net?.layers?.map((layer) => Float32Array.from(layer.weights)) || [];
-  }
+      captureWeights() {
+        this.lastWeights = this.current?.net?.layers?.map((layer) => Float32Array.from(layer.weights)) || [];
+    }
+
+    // ------------------------------------------------------ Gemeinsames Modell
+
+    /** Gewichte als Binärdatei: 16 Byte Kopf, danach alle Gewichte und Biases. */
+    exportWeights() {
+        const layers = this.current.net.layers;
+        let count = 0;
+        for (const layer of layers) count += layer.weights.length + layer.biases.length;
+        const buffer = new ArrayBuffer(16 + count * 4);
+        const view = new DataView(buffer);
+        view.setUint32(0, 0x43484149, false); // "CHAI"
+        view.setUint32(4, this.current.version >>> 0, true);
+        view.setUint32(8, this.training.steps >>> 0, true);
+        view.setUint32(12, this.training.samplesTotal >>> 0, true);
+        const floats = new Float32Array(buffer, 16);
+        let offset = 0;
+        for (const layer of layers) {
+            floats.set(layer.weights, offset);
+            offset += layer.weights.length;
+            floats.set(layer.biases, offset);
+            offset += layer.biases.length;
+        }
+        return buffer;
+    }
+
+    /** Übernimmt Gewichte eines anderen Geräts in das aktuelle Modell. */
+    async importWeights(buffer, meta = {}) {
+        const view = new DataView(buffer);
+        if (buffer.byteLength < 16 || view.getUint32(0, false) !== 0x43484149) {
+            throw new Error("Ungültige Modelldatei");
+        }
+        const floats = new Float32Array(buffer, 16);
+        let expected = 0;
+        for (const layer of this.current.net.layers) expected += layer.weights.length + layer.biases.length;
+        if (floats.length !== expected) throw new Error("Modell passt nicht zur Architektur");
+        let offset = 0;
+        for (const layer of this.current.net.layers) {
+            const weights = floats.subarray(offset, offset + layer.weights.length);
+            offset += layer.weights.length;
+            const biases = floats.subarray(offset, offset + layer.biases.length);
+            offset += layer.biases.length;
+            if (!weights.length || !biases.length) throw new Error("Modell passt nicht zur Architektur");
+            layer.weights.set(weights);
+            layer.biases.set(biases);
+        }
+        this.optimizer = null;
+        this.current.version = Number(meta.version) || this.current.version;
+        this.captureWeights();
+        await this.storage.put("models", {
+            ...this.current,
+            net: this.nn.serializeNet(this.current.net),
+            updatedAt: this.now(),
+        });
+        this.emit({ type: "log", level: "info", message: `Gemeinsames Modell v${this.current.version} übernommen` });
+        return this.current.version;
+    }
 
   // ---------------------------------------------------------------- Training
 
@@ -251,7 +307,8 @@ export class Trainer {
     // Belastungsgrenze aus gemessener Leistung, nicht aus einer festen Zahl.
     const byCores = Math.max(2, cores * 2);
     const byRate = this.metric.positionsPerSec ? Math.min(24, Math.max(2, Math.round(this.metric.positionsPerSec / 25))) : 2;
-    return Math.min(32, Math.max(byCores, byRate));
+    const cap = Number(this.config.maxBoards) || 32;
+    return Math.min(cap, 32, Math.max(byCores, byRate));
   }
 
   /** Ein Arbeitszyklus: Bretter, Training, Turnier, Checkpoint. */

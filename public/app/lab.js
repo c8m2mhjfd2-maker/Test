@@ -111,6 +111,7 @@ function drawChart(canvas, series, options = {}) {
 export class Lab {
     constructor(root) {
         this.autoPaused = false;
+        if (typeof window !== 'undefined') window.__arenaLab = this;
         // Nur rechnen, solange die Seite sichtbar ist.
         document.addEventListener('visibilitychange', () => {
             if (!this.worker) return;
@@ -312,6 +313,8 @@ export class Lab {
             { key: 'cpu', label: 'Rechenlast' },
             { key: 'ram', label: 'Arbeitsspeicher' },
             { key: 'buffer', label: 'Replay-Buffer' },
+            { key: 'devices', label: 'Geräte online' },
+            { key: 'shared', label: 'Gemeinsames Modell' },
         ];
         clear(this.kpiGrid);
         for (const definition of definitions) {
@@ -334,7 +337,7 @@ export class Lab {
 
     createWorker() {
         try {
-            this.worker = new Worker(new URL('../workers/trainer-worker.js', import.meta.url), {
+            this.worker = new Worker(new URL('../workers/trainer-worker.js?v=5', import.meta.url), {
                 type: 'module',
             });
             this.worker.addEventListener('message', (event) => this.onMessage(event.data));
@@ -530,6 +533,21 @@ export class Lab {
         this.kpiRefs.buffer.note.textContent = Number.isFinite(capacity) && capacity > 0
             ? `${fmtPct(size / capacity, 1)} von ${fmtInt(capacity)}`
             : 'Kapazität unbekannt';
+
+        const shared = (state && state.shared) || {};
+        if (shared.enabled) {
+            this.kpiRefs.devices.value.textContent = fmtInt(shared.devicesOnline || 0);
+            this.kpiRefs.devices.note.textContent = `${fmtInt(shared.contributors || 0)} Geräte insgesamt`;
+            this.kpiRefs.shared.value.textContent = `v${fmtInt(shared.version || 0)}`;
+            this.kpiRefs.shared.note.textContent = shared.error
+                ? `Fehler: ${shared.error}`
+                : `${fmtInt(shared.uploads || 0)} Beiträge von diesem Gerät`;
+        } else {
+            this.kpiRefs.devices.value.textContent = '—';
+            this.kpiRefs.devices.note.textContent = shared.error ? `Fehler: ${shared.error}` : 'kein Server erreichbar';
+            this.kpiRefs.shared.value.textContent = 'lokal';
+            this.kpiRefs.shared.note.textContent = 'dieses Gerät trainiert allein';
+        }
     }
 
     renderPlan(plan) {

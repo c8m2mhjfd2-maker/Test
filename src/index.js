@@ -1,156 +1,160 @@
 import { SCHEMA_STATEMENTS } from "./schema.js";
 
-const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
+// Architektur 768 → 128 → 64 → 1, daher genau 106.753 Float32-Werte.
+const MODEL_BYTES = 16 + 106753 * 4;
+const MODEL_MAGIC = 0x43484149; // "CHAI"
+const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 
 function json(data, status = 200) {
-  return new Response(JSON.stringify(data, null, 2), { status, headers: JSON_HEADERS });
+  return new Response(JSON.stringify(data), { status, headers: JSON_HEADERS });
 }
 
 function apiError(message, status = 400) {
   return json({ error: message }, status);
 }
 
-const ROUTES = {
-  "GET /": "Statische Startseite aus public/",
-  "GET /api": "Diese Übersicht",
-  "GET /api/health": "Status von D1 (DB) und R2 (FILES)",
-  "GET /api/messages?limit=50": "Nachrichten aus D1 lesen",
-  'POST /api/messages': 'Nachricht in D1 anlegen, Body: { "name": "...", "text": "..." }',
-  "GET /api/files?prefix=&limit=": "Objekte in R2 auflisten",
-  "PUT /api/files/<key>": "Objekt in R2 speichern (Body = Dateiinhalt)",
-  "GET /api/files/<key>": "Objekt aus R2 laden",
-  "DELETE /api/files/<key>": "Objekt aus R2 löschen",
-};
-
 let schemaReady;
 
-// Legt Tabelle und Index einmal pro Isolate an (CREATE ... IF NOT EXISTS).
 async function ensureSchema(env) {
   if (!schemaReady) {
-    schemaReady = env.DB.batch(SCHEMA_STATEMENTS.map((statement) => env.DB.prepare(statement))).catch(
-      (error) => {
-        schemaReady = undefined;
-        throw error;
-      }
-    );
+    schemaReady = env.DB.batch(SCHEMA_STATEMENTS.map((statement) => env.DB.prepare(statement))).catch((error) => {
+      schemaReady = undefined;
+      throw error;
+    });
   }
-  return schemaReady;
+  await schemaReady;
 }
 
-async function handleMessages(request, env, url) {
+async function stats(env) {
   await ensureSchema(env);
+  const model = await env.DB.prepare("SELECT * FROM shared_model WHERE id = 1").first();
+  const since = Date.now() - 150_000;
+  const online = await env.DB.prepare("SELECT COUNT(*) AS n FROM devices WHERE last_seen >= ?").bind(since).first();
+  const contributors = await env.DB.prepare("SELECT COUNT(*) AS n FROM devices").first();
+  return {
+    version: model?.version ?? 0,
+    steps: model?.steps ?? 0,
+    samples: model?.samples ?? 0,
+    updatedAt: model?.updated_at ?? null,
+    updatedBy: model?.updated_by ?? null,
+    devicesOnline: online?.n ?? 0,
+    contributors: contributors?.n ?? 0,
+  };
+}
 
-  if (request.method === "GET") {
-    const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 50, 1), 200);
-    const { results } = await env.DB.prepare(
-      "SELECT id, name, text, created_at FROM messages ORDER BY id DESC LIMIT ?"
-    )
-      .bind(limit)
-      .all();
-    return json({ messages: results });
-  }
-
-  if (request.method !== "POST") return apiError("Methode nicht erlaubt.", 405);
-
+async function handleHeartbeat(request, env) {
   let body;
   try {
     body = await request.json();
   } catch {
-    return apiError("Ungültiges JSON im Request-Body.");
+    return apiError("Ungültiges JSON");
   }
-
-  const name = typeof body?.name === "string" ? body.name.trim() : "";
-  const text = typeof body?.text === "string" ? body.text.trim() : "";
-  if (!name || !text) return apiError('Felder "name" und "text" sind erforderlich.');
-  if (name.length > 80) return apiError("Name darf höchstens 80 Zeichen enthalten.");
-  if (text.length > 2000) return apiError("Text darf höchstens 2000 Zeichen enthalten.");
-
-  const message = await env.DB.prepare(
-    "INSERT INTO messages (name, text) VALUES (?, ?) RETURNING id, name, text, created_at"
+  const deviceId = typeof body?.deviceId === "string" ? body.deviceId.slice(0, 80) : "";
+  if (!deviceId) return apiError("deviceId fehlt");
+  const now = Date.now();
+  await ensureSchema(env);
+  await env.DB.prepare(
+    `INSERT INTO devices (id, last_seen, boards, steps) VALUES (?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET last_seen = excluded.last_seen, boards = excluded.boards,
+       steps = MAX(devices.steps, excluded.steps)`,
   )
-    .bind(name, text)
-    .first();
-
-  return json({ message }, 201);
+    .bind(deviceId, now, Math.max(0, Number(body.boards) || 0), Math.max(0, Number(body.steps) || 0))
+    .run();
+  await env.DB.prepare("DELETE FROM devices WHERE last_seen < ?").bind(now - 7 * 24 * 3600 * 1000).run();
+  return json(await stats(env));
 }
 
-async function handleFileList(request, env, url) {
-  if (request.method !== "GET") return apiError("Methode nicht erlaubt.", 405);
+async function handleUpload(request, env) {
+  await ensureSchema(env);
+  const declared = Number(request.headers.get("content-length")) || 0;
+  if (declared > MODEL_BYTES) return apiError("Modell zu groß", 413);
+  const body = await request.arrayBuffer();
+  if (body.byteLength !== MODEL_BYTES) return apiError("Modellgröße ungültig", 413);
+  if (new DataView(body).getUint32(0, false) !== MODEL_MAGIC) return apiError("Modellformat ungültig", 400);
 
-  const prefix = url.searchParams.get("prefix") ?? "";
-  const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 50, 1), 1000);
-  const listed = await env.FILES.list({ prefix, limit });
+  const parent = Number(request.headers.get("x-parent-version"));
+  const current = await env.DB.prepare("SELECT * FROM shared_model WHERE id = 1").first();
+  if (parent !== (current?.version ?? 0)) {
+    return json({ conflict: true, ...(await stats(env)) }, 409);
+  }
+  const version = (current?.version ?? 0) + 1;
+  const steps = Math.max(current?.steps ?? 0, Number(request.headers.get("x-model-steps")) || 0);
+  const samples = Math.max(current?.samples ?? 0, Number(request.headers.get("x-model-samples")) || 0);
+  const deviceId = (request.headers.get("x-device-id") || "").slice(0, 80) || null;
 
-  return json({
-    objects: listed.objects.map((object) => ({
-      key: object.key,
-      size: object.size,
-      uploaded: object.uploaded,
-    })),
-    truncated: listed.truncated,
+  // Erst den Versionswechsel beanspruchen, dann schreiben: so kann kein
+  // langsamer Upload einen neueren Stand überschreiben.
+  const updated = await env.DB.prepare(
+    "UPDATE shared_model SET version = ?, steps = ?, samples = ?, updated_at = ?, updated_by = ? WHERE id = 1 AND version = ?",
+  )
+    .bind(version, steps, samples, Date.now(), deviceId, parent)
+    .run();
+  if (!updated.meta?.changes) return json({ conflict: true, ...(await stats(env)) }, 409);
+
+  await env.FILES.put("model.bin", body, { httpMetadata: { contentType: "application/octet-stream" } });
+  await env.FILES.put(`versions/v${version}.bin`, body, {
+    httpMetadata: { contentType: "application/octet-stream" },
   });
+  return json(await stats(env));
 }
 
-async function handleFile(request, env, pathname) {
-  const key = decodeURIComponent(pathname.slice("/api/files/".length));
-  if (!key) return apiError("Dateiname fehlt.");
-
-  if (request.method === "GET") {
-    const object = await env.FILES.get(key);
-    if (!object) return apiError(`Objekt "${key}" nicht gefunden.`, 404);
-
-    const headers = new Headers();
-    object.writeHttpMetadata(headers);
-    headers.set("etag", object.httpEtag);
-    return new Response(object.body, { headers });
-  }
-
-  if (request.method === "PUT") {
-    const object = await env.FILES.put(key, request.body, {
-      httpMetadata: {
-        contentType: request.headers.get("content-type") ?? "application/octet-stream",
-      },
-    });
-    return json({ key: object.key, size: object.size, etag: object.httpEtag }, 201);
-  }
-
-  if (request.method === "DELETE") {
-    await env.FILES.delete(key);
-    return new Response(null, { status: 204 });
-  }
-
-  return apiError("Methode nicht erlaubt.", 405);
+async function handleModel(env) {
+  await ensureSchema(env);
+  const object = await env.FILES.get("model.bin");
+  if (!object) return apiError("Noch kein gemeinsames Modell", 404);
+  const s = await stats(env);
+  return new Response(object.body, {
+    headers: {
+      "content-type": "application/octet-stream",
+      "cache-control": "no-store",
+      "x-model-version": String(s.version),
+      "x-model-steps": String(s.steps),
+      "x-model-samples": String(s.samples),
+    },
+  });
 }
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const { pathname } = url;
-    const { method } = request;
 
-    if (!env.DB || !env.FILES) {
-      return apiError("Bindings DB (D1) und FILES (R2) sind nicht konfiguriert.", 500);
+    if (pathname.startsWith("/api/")) {
+      if (!env.DB || !env.FILES) return apiError("Bindings DB (D1) und FILES (R2) fehlen", 500);
+      try {
+        if (pathname === "/api/health") {
+          const db = await env.DB.prepare("SELECT 1 AS ok").first();
+          const files = await env.FILES.list({ limit: 1 });
+          return json({ ok: db?.ok === 1, d1: db?.ok === 1, r2: Array.isArray(files.objects) });
+        }
+        if (pathname === "/api" && request.method === "GET") {
+          return json({
+            routes: [
+              "GET /api/shared",
+              "GET /api/shared/model",
+              "POST /api/shared/model",
+              "POST /api/shared/heartbeat",
+            ],
+          });
+        }
+        if (pathname === "/api/shared" && request.method === "GET") return json(await stats(env));
+        if (pathname === "/api/shared/model" && request.method === "GET") return await handleModel(env);
+        if (pathname === "/api/shared/model" && request.method === "POST") return await handleUpload(request, env);
+        if (pathname === "/api/shared/heartbeat" && request.method === "POST") return await handleHeartbeat(request, env);
+        return apiError("Nicht gefunden", 404);
+      } catch (error) {
+        console.error(error);
+        return apiError(error instanceof Error ? error.message : "Unbekannter Fehler", 500);
+      }
     }
 
-    try {
-      if (method === "GET" && pathname === "/api") {
-        return json({ name: "schach-arena", routes: ROUTES });
-      }
-
-      if (method === "GET" && pathname === "/api/health") {
-        const db = await env.DB.prepare("SELECT 1 AS ok").first();
-        const files = await env.FILES.list({ limit: 1 });
-        return json({ ok: true, d1: db?.ok === 1, r2: Array.isArray(files.objects) });
-      }
-
-      if (pathname === "/api/messages") return handleMessages(request, env, url);
-      if (pathname === "/api/files") return handleFileList(request, env, url);
-      if (pathname.startsWith("/api/files/")) return handleFile(request, env, pathname);
-
-      return apiError("Nicht gefunden.", 404);
-    } catch (error) {
-      console.error(error);
-      return apiError(error instanceof Error ? error.message : "Unbekannter Fehler.", 500);
+    // Auf der Wurzel liegt die Mint-Oberfläche als Server-App – hier geht es
+    // zur Cloudflare-Version, die im Browser trainiert.
+    if (pathname === "/" || pathname === "/index.html") {
+      return Response.redirect(new URL("/cloud/", url).toString(), 302);
     }
+
+    if (env.ASSETS) return env.ASSETS.fetch(request);
+    return apiError("Nicht gefunden", 404);
   },
 };

@@ -6,7 +6,7 @@
     <title>Chess Arena</title>
     <meta name="description" content="Chess Arena – gegen den Bot spielen und die Schach-KI beim Training beobachten.">
     <meta name="color-scheme" content="dark light">
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=4">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>">
 </head>
 <body>
@@ -44,9 +44,10 @@
 
     <footer class="app-footer">
         <p>
-            Engine, Training und Turnier laufen lokal im Browser (Web Worker). Alle Daten
-            (Partien, Modellversionen, Replay-Buffer, ELO) liegen in IndexedDB auf diesem Gerät.
-            Ohne geöffnete Seite rechnet nichts weiter – es gibt keinen Server-Hintergrundprozess.
+            Engine, Training und Turnier laufen auf deinem Gerät (Web Worker). Deine Rechenzeit
+            fließt ins gemeinsame Modell, das alle besuchten Geräte zusammen trainieren – mehr
+            Geräte bedeuten mehr Bretter und schnellere Fortschritte. Ohne geöffnete Seite rechnet
+            dein Gerät nicht.
         </p>
     </footer>
 </main>
