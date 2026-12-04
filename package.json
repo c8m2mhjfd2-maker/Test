@@ -1,0 +1,18 @@
+{
+  "name": "klasse-7-1",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "wrangler deploy --dry-run --outdir=.wrangler/dry-run",
+    "db:create": "wrangler d1 create klasse-7-1-db",
+    "db:migrate": "wrangler d1 migrations apply DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "files:create": "wrangler r2 bucket create klasse-7-1-files"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "klasse-7-1",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-04",
+  "observability": {
+    "enabled": true
+  },
+
+  // D1: Nach `npm run db:create` die ausgegebene database_id hier eintragen.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "klasse-7-1-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // R2: Nach `npm run files:create` ist der Bucket-Name hier bereits korrekt.
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "klasse-7-1-files"
+    }
+  ]
+}
